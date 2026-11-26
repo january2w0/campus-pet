@@ -1,6 +1,7 @@
 package campuspet;
 
 import javax.swing.*;
+import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -9,9 +10,11 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static campuspet.AcademicData.*;
+import static campuspet.Theme.*;
 
 final class EntryForms {
     static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
@@ -34,7 +37,7 @@ final class EntryForms {
         add(rows, "지각 1교시 감점", late);
         add(rows, "조퇴 1교시 감점", early);
         add(rows, "강의계획서 링크", syllabus);
-        add(rows, "", new JLabel("계획서에서 확인한 규칙을 입력하세요. 모르는 값은 비워 둡니다."));
+        add(rows, "", label("계획서에서 확인한 규칙을 입력하고 모르는 값은 비워 두세요.", 12, Font.PLAIN, MUTED));
         return confirm(owner, current == null ? "과목 추가" : "출결 배점 편집", rows,
                 () -> new Course(current == null ? id() : current.id(), required(name, "과목명"),
                         integer(periods, "학기 총 수업 교시", 1, 2000), decimal(max), decimal(absence),
@@ -80,6 +83,7 @@ final class EntryForms {
         JTextField progress = field(current == null ? "" : current.progress());
         JTextField url = field(current == null ? "" : current.url());
         JTextArea detail = new JTextArea(current == null ? "" : current.detail(), 4, 26);
+        detail.setBorder(new EmptyBorder(8, 10, 8, 10));
         detail.setLineWrap(true);
         detail.setWrapStyleWord(true);
         JComboBox<State> state = new JComboBox<>();
@@ -96,8 +100,6 @@ final class EntryForms {
             submittedAt.setEnabled(assignment);
             progress.setEnabled(video);
         };
-        adjust.run();
-        kind.addActionListener(event -> adjust.run());
         due.putClientProperty("JTextField.placeholderText", "yyyy-MM-dd HH:mm");
         submittedAt.putClientProperty("JTextField.placeholderText", "yyyy-MM-dd HH:mm");
         url.putClientProperty("JTextField.placeholderText", "e-Class 원본 주소");
@@ -107,11 +109,23 @@ final class EntryForms {
         add(rows, "종류", kind);
         add(rows, "제목", title);
         add(rows, "날짜·마감 시각", due);
-        add(rows, "상태", state);
-        add(rows, "실제 제출 시각", submittedAt);
-        add(rows, "진도율 (%)", progress);
+        JLabel stateLabel = add(rows, "상태", state);
+        JLabel submittedLabel = add(rows, "실제 제출 시각", submittedAt);
+        JLabel progressLabel = add(rows, "진도율 (%)", progress);
         add(rows, "원본 링크", url);
         add(rows, "내용", new JScrollPane(detail));
+        Runnable refresh = () -> {
+            adjust.run();
+            stateLabel.setVisible(state.isEnabled());
+            state.setVisible(state.isEnabled());
+            submittedLabel.setVisible(submittedAt.isEnabled());
+            submittedAt.setVisible(submittedAt.isEnabled());
+            progressLabel.setVisible(progress.isEnabled());
+            progress.setVisible(progress.isEnabled());
+            rows.revalidate();
+        };
+        refresh.run();
+        kind.addActionListener(event -> refresh.run());
         return confirm(owner, current == null ? "일정·공지 추가" : "일정·공지 수정", rows, () -> {
             Kind selected = (Kind) kind.getSelectedItem();
             Course selectedCourse = (Course) course.getSelectedItem();
@@ -129,30 +143,49 @@ final class EntryForms {
 
     private static JPanel fields() {
         JPanel panel = new JPanel(new GridBagLayout());
-        panel.setBorder(BorderFactory.createEmptyBorder(4, 4, 6, 4));
+        panel.setOpaque(false);
         return panel;
     }
 
-    private static void add(JPanel panel, String title, JComponent field) {
+    private static JLabel add(JPanel panel, String title, JComponent field) {
         int row = panel.getComponentCount() / 2;
-        JLabel label = new JLabel(title);
+        JLabel label = label(title, 13, Font.BOLD, INK);
         label.setLabelFor(field);
+        if (field instanceof JComboBox<?>) {
+            Dimension size = field.getPreferredSize();
+            field.setPreferredSize(new Dimension(size.width, CONTROL));
+        }
         panel.add(label, new GridBagConstraints(0, row, 1, 1, 0, 0, GridBagConstraints.LINE_START,
-                GridBagConstraints.NONE, new Insets(5, 0, 5, 14), 0, 0));
+                GridBagConstraints.NONE, new Insets(5, 0, 5, 16), 0, 0));
         panel.add(field, new GridBagConstraints(1, row, 1, 1, 1, 0, GridBagConstraints.LINE_START,
                 GridBagConstraints.HORIZONTAL, new Insets(5, 0, 5, 0), 0, 0));
+        return label;
     }
 
     private static <T> T confirm(Component owner, String title, JPanel fields, Supplier<T> validate) {
-        while (JOptionPane.showConfirmDialog(owner, fields, title, JOptionPane.OK_CANCEL_OPTION,
-                JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+        JTextArea error = prose("", 0, 0);
+        error.setForeground(RED);
+        error.setVisible(false);
+        JPanel content = section(new BorderLayout(0, 10), 0);
+        JScrollPane form = scroll(fields);
+        form.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        content.add(form, BorderLayout.CENTER);
+        content.add(error, BorderLayout.SOUTH);
+        var result = new AtomicReference<T>();
+        var popup = new AppDialog(owner, title, 550, content);
+        JButton save = primary("저장", () -> {
             try {
-                return validate.get();
+                result.set(validate.get());
+                popup.dispose();
             } catch (IllegalArgumentException failure) {
-                JOptionPane.showMessageDialog(owner, failure.getMessage(), title, JOptionPane.WARNING_MESSAGE);
+                error.setText(failure.getMessage());
+                error.setVisible(true);
+                content.revalidate();
             }
-        }
-        return null;
+        });
+        popup.actions(row(0), save, popup.closeButton("취소"), save);
+        popup.open(fields.getComponent(1));
+        return result.get();
     }
 
     private static String required(JTextField field, String name) {

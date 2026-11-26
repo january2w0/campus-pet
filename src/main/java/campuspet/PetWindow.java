@@ -9,7 +9,9 @@ import java.awt.image.BufferedImage;
 import java.util.function.Consumer;
 
 final class PetWindow extends JWindow {
-    private static final int SIZE = 82;
+    static final int MIN_SIZE = 48;
+    static final int DEFAULT_SIZE = 82;
+    static final int MAX_SIZE = 240;
     private final JComponent face;
     private BufferedImage photo;
     private int dueCount;
@@ -17,13 +19,10 @@ final class PetWindow extends JWindow {
     PetWindow(CampusPet app) {
         setFocusableWindowState(false);
         if (isAlwaysOnTopSupported()) setAlwaysOnTop(true);
-        setSize(SIZE, SIZE);
+        setSize(DEFAULT_SIZE, DEFAULT_SIZE);
         GraphicsDevice device = getGraphicsConfiguration().getDevice();
         if (device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT)) {
             setBackground(new Color(0, 0, 0, 0));
-        }
-        if (device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT)) {
-            setShape(new Ellipse2D.Double(1, 1, SIZE - 2, SIZE - 2));
         }
 
         face = new JComponent() {
@@ -32,14 +31,20 @@ final class PetWindow extends JWindow {
                 Graphics2D pen = (Graphics2D) graphic.create();
                 pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 pen.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                drawAvatar(pen, photo, 3, 3, SIZE - 6);
+                int size = getWidth();
+                drawAvatar(pen, photo, 3, 3, size - 6);
                 if (dueCount > 0) {
+                    int badge = Math.min(26, Math.max(17, size / 4));
+                    int offset = Math.max(3, size / 12);
+                    int x = size - badge - offset;
                     pen.setColor(Theme.RED);
-                    pen.fillOval(54, 9, 22, 22);
+                    pen.fillOval(x, offset, badge, badge);
                     pen.setColor(Color.WHITE);
-                    pen.setFont(new Font("Dialog", Font.BOLD, 11));
+                    pen.setFont(new Font("Dialog", Font.BOLD, badge / 2));
                     String count = dueCount > 9 ? "9+" : Integer.toString(dueCount);
-                    pen.drawString(count, 65 - pen.getFontMetrics().stringWidth(count) / 2, 24);
+                    FontMetrics metrics = pen.getFontMetrics();
+                    pen.drawString(count, x + (badge - metrics.stringWidth(count)) / 2,
+                            offset + (badge - metrics.getHeight()) / 2 + metrics.getAscent());
                 }
                 pen.dispose();
             }
@@ -96,18 +101,18 @@ final class PetWindow extends JWindow {
 
     private void popup(MouseEvent event, CampusPet app) {
         JPopupMenu menu = new JPopupMenu();
-        JMenuItem calendar = new JMenuItem("캘린더 열기");
+        JMenuItem calendar = new JMenuItem("캘린더 열기", Theme.Glyph.CALENDAR);
         calendar.addActionListener(ignored -> app.openCalendar());
         menu.add(calendar);
-        JMenuItem picture = new JMenuItem("펫 사진 바꾸기");
-        picture.addActionListener(ignored -> app.choosePhoto());
+        JMenuItem picture = new JMenuItem("펫 설정", Theme.Glyph.PET);
+        picture.addActionListener(ignored -> app.openPetSettings());
         menu.add(picture);
         JCheckBoxMenuItem top = new JCheckBoxMenuItem("항상 위에 표시", isAlwaysOnTop());
         top.setEnabled(isAlwaysOnTopSupported());
         top.addActionListener(ignored -> setAlwaysOnTop(top.isSelected()));
         menu.add(top);
         menu.addSeparator();
-        JMenuItem exit = new JMenuItem("앱 종료");
+        JMenuItem exit = new JMenuItem("앱 종료", Theme.Glyph.EXIT);
         exit.addActionListener(ignored -> app.exit());
         menu.add(exit);
         menu.show(face, event.getX(), event.getY());
@@ -115,7 +120,24 @@ final class PetWindow extends JWindow {
 
     void setPhoto(BufferedImage image) {
         photo = image;
+        updateShape();
         face.repaint();
+    }
+
+    BufferedImage photo() { return photo; }
+
+    void resizeTo(int size) {
+        size = Math.max(MIN_SIZE, Math.min(MAX_SIZE, size));
+        setSize(size, size);
+        updateShape();
+        place(getX(), getY());
+    }
+
+    private void updateShape() {
+        GraphicsDevice device = getGraphicsConfiguration().getDevice();
+        if (device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT)) {
+            setShape(photo == null ? new Ellipse2D.Double(1, 1, getWidth() - 2, getHeight() - 2) : null);
+        }
     }
 
     void setDueCount(int count) {
@@ -125,37 +147,39 @@ final class PetWindow extends JWindow {
 
     void place(Integer x, Integer y) {
         if (x != null && y != null) {
-            Rectangle pet = new Rectangle(x, y, SIZE, SIZE);
             for (GraphicsDevice device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
-                Rectangle area = device.getDefaultConfiguration().getBounds();
-                if (area.contains(pet) && !pet.intersects(new Rectangle(area.x, area.y + area.height - 8, area.width, 8))) {
-                    setLocation(x, y);
-                    return;
-                }
+                GraphicsConfiguration configuration = device.getDefaultConfiguration();
+                Rectangle area = configuration.getBounds();
+                if (!area.contains(x, y)) continue;
+                Insets insets = Toolkit.getDefaultToolkit().getScreenInsets(configuration);
+                int left = area.x + insets.left;
+                int top = area.y + insets.top;
+                setLocation(Math.max(left, Math.min(x, area.x + area.width - insets.right - getWidth())),
+                        Math.max(top, Math.min(y, area.y + area.height - insets.bottom - getHeight())));
+                return;
             }
         }
         Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
-        setLocation(screen.x + screen.width - SIZE - 25, screen.y + screen.height - SIZE - 28);
+        setLocation(screen.x + screen.width - getWidth() - 25, screen.y + screen.height - getHeight() - 28);
     }
 
     static void drawAvatar(Graphics2D pen, BufferedImage photo, int x, int y, int size) {
         Graphics2D avatar = (Graphics2D) pen.create(x, y, size, size);
-        avatar.scale(size / 76.0, size / 76.0);
-        avatar.setColor(Theme.MINT);
-        avatar.fillOval(0, 0, 75, 75);
-        avatar.setColor(Color.decode("#A8CCB8"));
-        avatar.drawOval(0, 0, 75, 75);
         if (photo != null) {
-            avatar.clip(new Ellipse2D.Double(2, 2, 72, 72));
-            double scale = Math.min(71.0 / photo.getWidth(), 71.0 / photo.getHeight());
-            int width = Math.max(1, (int) (photo.getWidth() * scale));
-            int height = Math.max(1, (int) (photo.getHeight() * scale));
-            avatar.drawImage(photo, (76 - width) / 2, (76 - height) / 2, width, height, null);
+            double scale = Math.min((double) size / photo.getWidth(), (double) size / photo.getHeight());
+            int width = Math.max(1, (int) Math.round(photo.getWidth() * scale));
+            int height = Math.max(1, (int) Math.round(photo.getHeight() * scale));
+            avatar.drawImage(photo, (size - width) / 2, (size - height) / 2, width, height, null);
             avatar.dispose();
             return;
         }
 
-        avatar.setColor(Color.decode("#467B64"));
+        avatar.scale(size / 76.0, size / 76.0);
+        avatar.setColor(Theme.PALE_BLUE);
+        avatar.fillOval(0, 0, 75, 75);
+        avatar.setColor(Theme.LINE);
+        avatar.drawOval(0, 0, 75, 75);
+        avatar.setColor(Theme.BLUE);
         avatar.fillOval(27, 52, 22, 14);
         avatar.setColor(Color.decode("#FAECD9"));
         avatar.fillPolygon(new int[]{16, 34, 19}, new int[]{15, 29, 41}, 3);
@@ -166,11 +190,11 @@ final class PetWindow extends JWindow {
         avatar.fillPolygon(new int[]{56, 48, 56}, new int[]{22, 28, 34}, 3);
         avatar.fillOval(20, 40, 7, 3);
         avatar.fillOval(49, 40, 7, 3);
-        avatar.setColor(Theme.DARK);
+        avatar.setColor(Theme.NAVY);
         avatar.fillOval(27, 36, 4, 5);
         avatar.fillOval(45, 36, 4, 5);
         avatar.drawArc(35, 39, 6, 6, 190, 160);
-        avatar.setColor(Color.decode("#86B58D"));
+        avatar.setColor(Color.decode("#068FD3"));
         avatar.fillOval(33, 13, 10, 8);
         avatar.fillOval(40, 10, 10, 7);
         avatar.dispose();

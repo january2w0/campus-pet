@@ -4,7 +4,9 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageReadParam;
 import javax.swing.*;
 import javax.swing.filechooser.FileNameExtensionFilter;
+import javax.swing.plaf.basic.BasicFileChooserUI;
 import java.awt.*;
+import java.awt.event.ActionEvent;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -70,6 +72,7 @@ public final class CampusPet {
         }, loaded -> {
             AcademicStore.Snapshot snapshot = loaded.snapshot();
             pet = new PetWindow(this);
+            pet.resizeTo(snapshot.pet().size());
             pet.place(snapshot.pet().x(), snapshot.pet().y());
             pet.setPhoto(loaded.photo());
             apply(snapshot);
@@ -85,7 +88,7 @@ public final class CampusPet {
     private <T> void run(Task<T> task, Consumer<T> callback) {
         run(task, callback, failure -> {
             dashboard.setStatus("작업을 완료하지 못했습니다.");
-            JOptionPane.showMessageDialog(dashboard, failure.getMessage(), "캠퍼스 펫", JOptionPane.ERROR_MESSAGE);
+            AppDialog.message(dashboard, "작업을 완료하지 못했습니다", failure.getMessage());
         });
     }
 
@@ -119,7 +122,7 @@ public final class CampusPet {
         }
         if (secret != null && (account.isBlank() || secret.length == 0)) {
             Arrays.fill(secret, '\0');
-            JOptionPane.showMessageDialog(dashboard, "학번과 비밀번호를 입력해 주세요.");
+            AppDialog.message(dashboard, "학교 연결", "학번과 비밀번호를 입력해 주세요.");
             return;
         }
         String savedSession = secret == null ? schoolSession : null;
@@ -160,7 +163,7 @@ public final class CampusPet {
                 syncTimer.stop();
             }
             dashboard.setStatus(message);
-            if (manual) JOptionPane.showMessageDialog(dashboard, message, "학교 연결", JOptionPane.WARNING_MESSAGE);
+            if (manual) AppDialog.message(dashboard, "학교 연결", message);
         });
     }
 
@@ -193,9 +196,7 @@ public final class CampusPet {
     void save(Item item) { change(() -> store.save(item), "항목을 저장했습니다."); }
 
     void delete(Item item) {
-        int choice = JOptionPane.showConfirmDialog(dashboard, "이 항목을 삭제할까요?",
-                item.title(), JOptionPane.OK_CANCEL_OPTION);
-        if (choice == JOptionPane.OK_OPTION) change(() -> store.delete(item), "항목을 삭제했습니다.");
+        if (AppDialog.confirmDelete(dashboard, item.title())) change(() -> store.delete(item), "항목을 삭제했습니다.");
     }
 
     void movePet(Point location) {
@@ -205,14 +206,54 @@ public final class CampusPet {
         }, unused -> {});
     }
 
-    void choosePhoto() {
-        if (data == null) return;
+    void openPetSettings() {
+        if (pet == null) return;
         openDashboard();
+        dashboard.petSettings();
+    }
+
+    int petSize() { return pet == null ? PetWindow.DEFAULT_SIZE : pet.getWidth(); }
+
+    BufferedImage petPhoto() { return pet == null ? null : pet.photo(); }
+
+    void resizePet(int size) {
+        if (pet == null || size == pet.getWidth()) return;
+        pet.resizeTo(size);
+        Point location = pet.getLocation();
+        run(() -> {
+            store.setPetSize(size, location.x, location.y);
+            return null;
+        }, unused -> {});
+    }
+
+    void choosePhoto(Component owner, Runnable refreshPreview) {
+        if (pet == null) return;
         JFileChooser picker = new JFileChooser();
-        picker.setDialogTitle("펫 사진 선택");
         picker.setFileFilter(new FileNameExtensionFilter("이미지 (PNG, JPG, GIF, BMP)", "png", "jpg", "jpeg", "gif", "bmp"));
-        if (picker.showOpenDialog(dashboard) != JFileChooser.APPROVE_OPTION) return;
-        Path selected = picker.getSelectedFile().toPath();
+        picker.setControlButtonsAreShown(false);
+        picker.setBackground(Theme.SURFACE);
+        var popup = new AppDialog(owner, "펫 사진 선택", 700, picker);
+        Path[] chosen = {null};
+        picker.addActionListener(event -> {
+            if (JFileChooser.APPROVE_SELECTION.equals(event.getActionCommand()) && picker.getSelectedFile() != null) {
+                chosen[0] = picker.getSelectedFile().toPath();
+                popup.dispose();
+            } else if (JFileChooser.CANCEL_SELECTION.equals(event.getActionCommand())) {
+                popup.dispose();
+            }
+        });
+        JButton use = Theme.primary("사진 적용", () -> {
+            if (picker.getUI() instanceof BasicFileChooserUI ui) {
+                ui.getApproveSelectionAction().actionPerformed(new ActionEvent(picker, ActionEvent.ACTION_PERFORMED,
+                        JFileChooser.APPROVE_SELECTION));
+            } else {
+                picker.approveSelection();
+            }
+        });
+        popup.actions(Theme.row(0), use, popup.closeButton("취소"), use);
+        popup.open(picker);
+        Path selected = chosen[0];
+        if (selected == null) return;
         run(() -> {
             BufferedImage thumb = readPhoto(selected);
             var bytes = new ByteArrayOutputStream();
@@ -221,17 +262,19 @@ public final class CampusPet {
             return thumb;
         }, image -> {
             pet.setPhoto(image);
+            refreshPreview.run();
             dashboard.setStatus("펫 사진을 바꿨습니다.");
         });
     }
 
-    void resetPhoto() {
-        if (data == null) return;
+    void resetPhoto(Runnable refreshPreview) {
+        if (pet == null) return;
         run(() -> {
             store.setPetImage(null);
             return null;
         }, unused -> {
             pet.setPhoto(null);
+            refreshPreview.run();
             dashboard.setStatus("기본 캐릭터로 바꿨습니다.");
         });
     }
@@ -273,7 +316,7 @@ public final class CampusPet {
             }
             Desktop.getDesktop().browse(schoolLink(destination));
         } catch (IOException | IllegalArgumentException failure) {
-            JOptionPane.showMessageDialog(dashboard, failure.getMessage(), "학교 페이지 열기", JOptionPane.WARNING_MESSAGE);
+            AppDialog.message(dashboard, "학교 페이지 열기", failure.getMessage());
         }
     }
 

@@ -19,6 +19,22 @@ class AcademicAppTest {
     @TempDir Path temp;
 
     @Test
+    void separatesRecognizedPortalFieldsAndPreservesTheBody() {
+        String stored = "실습과제\n과제\n제목\t과제 안내\n\n게시일\t어제\n마감일\t2026.12.07 오후 11:59\n점수공개\t\n미공개\n\n"
+                + "첫 문단\n\n게시일\t본문에 작성한 항목\n목록\n 댓글 0";
+        LocalDateTime due = LocalDateTime.of(2026, 12, 7, 23, 59);
+        var portal = new Item("eclass-test", "course", Kind.ASSIGNMENT, "과제 안내", due,
+                State.NOT_SUBMITTED, null, null, stored, "", due);
+        assertEquals(List.of(new ItemDetails.Fact("게시일", "어제"), new ItemDetails.Fact("점수공개", "미공개")),
+                ItemDetails.portalContent(portal).facts());
+        assertEquals("첫 문단\n\n게시일\t본문에 작성한 항목", ItemDetails.portalContent(portal).body());
+
+        var manual = new Item("manual", "course", Kind.ASSIGNMENT, "과제 안내", due,
+                State.NOT_SUBMITTED, null, null, stored, "", due);
+        assertEquals(stored, ItemDetails.portalContent(manual).body());
+    }
+
+    @Test
     void calculatesByPeriodAndWaitsForMissingRules() {
         Course course = new Course("course", "과목", 45, new BigDecimal("20"), new BigDecimal("2"), null, null, "");
         var absence = new Attendance("a", course.id(), LocalDate.of(2026, 11, 1), 1, Mark.ABSENT);
@@ -90,22 +106,42 @@ class AcademicAppTest {
     }
 
     @Test
-    void scalesPetImageAndPersistsItWithCoordinates() throws Exception {
+    void preservesPngTransparencyAndRestoresPetSizeFromAnExistingDatabase() throws Exception {
         Path photo = temp.resolve("pet.png");
         var image = new BufferedImage(600, 300, BufferedImage.TYPE_INT_ARGB);
+        var brush = image.createGraphics();
+        brush.setColor(java.awt.Color.BLUE);
+        brush.fillRect(0, 0, 200, 100);
+        brush.dispose();
         ImageIO.write(image, "png", photo.toFile());
         BufferedImage thumbnail = CampusPet.readPhoto(photo);
         assertEquals(256, thumbnail.getWidth());
         assertEquals(128, thumbnail.getHeight());
+        var display = new BufferedImage(128, 128, BufferedImage.TYPE_INT_ARGB);
+        var pen = display.createGraphics();
+        PetWindow.drawAvatar(pen, thumbnail, 0, 0, 128);
+        pen.dispose();
+        assertEquals(java.awt.Color.BLUE.getRGB(), display.getRGB(0, 32));
+        assertEquals(0, display.getRGB(127, 95));
+
+        Path file = temp.resolve("pet.db");
+        try (var database = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file);
+             var sql = database.createStatement()) {
+            sql.executeUpdate("CREATE TABLE preferences (id INTEGER PRIMARY KEY, pet_image BLOB, pet_x INTEGER, pet_y INTEGER)");
+            sql.executeUpdate("INSERT INTO preferences (id, pet_x, pet_y) VALUES (1, 100, 200)");
+        }
         try (var output = new java.io.ByteArrayOutputStream()) {
             ImageIO.write(thumbnail, "png", output);
-            var store = new AcademicStore(temp.resolve("pet.db"));
+            var store = new AcademicStore(file);
+            assertEquals(PetWindow.DEFAULT_SIZE, store.read().pet().size());
+            assertEquals(100, store.read().pet().x());
             store.setPetImage(output.toByteArray());
-            store.setPetLocation(-20, 500);
-            AcademicStore.Pet pet = store.read().pet();
+            store.setPetSize(160, -20, 500);
+            AcademicStore.Pet pet = new AcademicStore(file).read().pet();
             assertArrayEquals(output.toByteArray(), pet.image());
             assertEquals(-20, pet.x());
             assertEquals(500, pet.y());
+            assertEquals(160, pet.size());
         }
     }
 }

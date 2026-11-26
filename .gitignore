@@ -1,5 +1,6 @@
 /build/
 /target/
+/.gridlines/
 *.db
 *.db-wal
 *.db-shm

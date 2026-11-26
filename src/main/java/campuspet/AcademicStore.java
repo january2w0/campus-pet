@@ -19,7 +19,7 @@ import java.util.Map;
 import static campuspet.AcademicData.*;
 
 final class AcademicStore {
-    record Pet(byte[] image, Integer x, Integer y) {}
+    record Pet(byte[] image, Integer x, Integer y, int size) {}
 
     record Snapshot(List<Course> courses, List<Attendance> attendance, List<Item> items,
                     List<Revision> revisions, Pet pet, Map<String, SchoolSync.OnlineAttendance> online,
@@ -36,6 +36,7 @@ final class AcademicStore {
         Files.createDirectories(file.toAbsolutePath().getParent());
         url = "jdbc:sqlite:" + file.toAbsolutePath();
         try (Connection connection = connect(); var statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
             statement.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS course (
                         id TEXT PRIMARY KEY, name TEXT NOT NULL, total_periods INTEGER CHECK (total_periods > 0),
@@ -71,6 +72,16 @@ final class AcademicStore {
                     )
                     """);
             statement.executeUpdate("INSERT OR IGNORE INTO preferences (id) VALUES (1)");
+            boolean hasPetSize;
+            try (var columns = statement.executeQuery("SELECT name FROM pragma_table_info('preferences') WHERE name = 'pet_size'")) {
+                hasPetSize = columns.next();
+            }
+            if (!hasPetSize) {
+                statement.executeUpdate("""
+                        ALTER TABLE preferences ADD COLUMN pet_size INTEGER NOT NULL DEFAULT %d
+                        CHECK (pet_size BETWEEN %d AND %d)
+                        """.formatted(PetWindow.DEFAULT_SIZE, PetWindow.MIN_SIZE, PetWindow.MAX_SIZE));
+            }
             statement.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS online_attendance (
                         course_id TEXT PRIMARY KEY REFERENCES course(id), counts TEXT NOT NULL, source TEXT NOT NULL
@@ -87,6 +98,7 @@ final class AcademicStore {
                         late INTEGER NOT NULL, early INTEGER NOT NULL, absent INTEGER NOT NULL
                     )
                     """);
+            connection.commit();
         }
     }
 
@@ -153,9 +165,9 @@ final class AcademicStore {
             try (var row = statement.executeQuery("SELECT status FROM school_sync WHERE id = 1")) {
                 if (row.next()) schoolStatus = row.getString(1);
             }
-            try (var row = statement.executeQuery("SELECT pet_image, pet_x, pet_y FROM preferences WHERE id = 1")) {
+            try (var row = statement.executeQuery("SELECT pet_image, pet_x, pet_y, pet_size FROM preferences WHERE id = 1")) {
                 if (!row.next()) throw new SQLException("설정을 찾을 수 없습니다.");
-                Pet pet = new Pet(row.getBytes("pet_image"), integer(row, "pet_x"), integer(row, "pet_y"));
+                Pet pet = new Pet(row.getBytes("pet_image"), integer(row, "pet_x"), integer(row, "pet_y"), row.getInt("pet_size"));
                 return new Snapshot(List.copyOf(courses), List.copyOf(marks), List.copyOf(items),
                         List.copyOf(revisions), pet, Map.copyOf(online), Map.copyOf(electronic), schoolStatus);
             }
@@ -333,6 +345,16 @@ final class AcademicStore {
                 "UPDATE preferences SET pet_x = ?, pet_y = ? WHERE id = 1")) {
             query.setInt(1, x);
             query.setInt(2, y);
+            query.executeUpdate();
+        }
+    }
+
+    void setPetSize(int size, int x, int y) throws SQLException {
+        try (var connection = connect(); var query = connection.prepareStatement(
+                "UPDATE preferences SET pet_size = ?, pet_x = ?, pet_y = ? WHERE id = 1")) {
+            query.setInt(1, size);
+            query.setInt(2, x);
+            query.setInt(3, y);
             query.executeUpdate();
         }
     }
