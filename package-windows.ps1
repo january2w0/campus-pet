@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path -LiteralPath $PSScriptRoot).ProviderPath
 $target = Join-Path $project 'target'
 $distribution = Join-Path $target 'windows'
-$launcher = Join-Path $distribution 'CampusPet\CampusPet.exe'
+$installed = Join-Path $distribution 'CampusPet'
+$launcher = Join-Path $installed 'CampusPet.exe'
 $jpackage = (Get-Command jpackage.exe -ErrorAction Stop).Source
 
 function Get-BuildDirectory([string] $Path, [string] $Parent) {
@@ -48,27 +49,30 @@ try {
         '--type', 'app-image', '--name', 'CampusPet', '--app-version', $pom.project.version
         '--input', $inputFolder, '--dest', $imageFolder
         '--main-jar', 'campus-pet.jar', '--main-class', 'campuspet.CampusPet'
-        '--add-modules', 'java.desktop,java.sql,java.logging,java.naming,java.management,java.net.http,jdk.crypto.ec,jdk.unsupported'
+        '--add-modules', 'java.desktop,java.sql,java.logging,java.naming,java.management,java.net.http,jdk.crypto.ec,jdk.unsupported,jdk.zipfs'
         '--java-options', '-Xms24m'
     )
     & $jpackage @arguments
     if ($LASTEXITCODE -ne 0) { throw "Windows 실행본 생성에 실패했습니다. 종료 코드 $LASTEXITCODE" }
 
     $imageFolder = Get-BuildDirectory $imageFolder $stage
-    Get-Item -LiteralPath (Join-Path $imageFolder 'CampusPet\CampusPet.exe') -ErrorAction Stop | Out-Null
+    $packaged = Get-BuildDirectory (Join-Path $imageFolder 'CampusPet') $imageFolder
+    Get-Item -LiteralPath (Join-Path $packaged 'CampusPet.exe') -ErrorAction Stop | Out-Null
     Assert-LauncherClosed
-    if (Test-Path -LiteralPath $distribution) {
-        $distribution = Get-BuildDirectory $distribution $target
-        Get-Item -LiteralPath (Join-Path $distribution 'CampusPet\app\CampusPet.cfg') -ErrorAction Stop | Out-Null
-        [IO.Directory]::Move($distribution, $previous)
+    New-Item -ItemType Directory -Path $distribution -Force | Out-Null
+    $distribution = Get-BuildDirectory $distribution $target
+    if (Test-Path -LiteralPath $installed) {
+        $installed = Get-BuildDirectory $installed $distribution
+        Get-Item -LiteralPath (Join-Path $installed 'app\CampusPet.cfg') -ErrorAction Stop | Out-Null
+        [IO.Directory]::Move($installed, $previous)
     }
     try {
-        [IO.Directory]::Move($imageFolder, $distribution)
+        [IO.Directory]::Move($packaged, $installed)
     } catch {
         if (Test-Path -LiteralPath $previous) {
             $keepStage = $true
             $previous = Get-BuildDirectory $previous $stage
-            [IO.Directory]::Move($previous, $distribution)
+            [IO.Directory]::Move($previous, $installed)
             $keepStage = $false
         }
         throw

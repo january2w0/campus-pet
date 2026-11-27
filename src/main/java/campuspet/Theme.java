@@ -4,11 +4,17 @@ import com.formdev.flatlaf.FlatClientProperties;
 import com.formdev.flatlaf.FlatLaf;
 import com.formdev.flatlaf.FlatLightLaf;
 import com.formdev.flatlaf.ui.FlatLineBorder;
+import com.formdev.flatlaf.ui.FlatUIUtils;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.plaf.FontUIResource;
 import java.awt.*;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseEvent;
+import java.awt.geom.Path2D;
 import java.awt.geom.RoundRectangle2D;
 import java.io.IOException;
 
@@ -29,15 +35,48 @@ final class Theme {
     static final Color BLUE = Color.decode("#1758A8");
     static final Color PALE_BLUE = Color.decode("#E8F1FF");
     static final Color NAVY = Color.decode("#102544");
+    private static boolean trackingInput;
+    private static boolean keyboardNavigation;
+
+    private static void trackInput() {
+        if (trackingInput) return;
+        trackingInput = true;
+        KeyboardFocusManager manager = KeyboardFocusManager.getCurrentKeyboardFocusManager();
+        manager.addKeyEventDispatcher(event -> {
+            if (event.getID() == KeyEvent.KEY_PRESSED && event.getKeyCode() == KeyEvent.VK_TAB) {
+                keyboardNavigation = true;
+            }
+            return false;
+        });
+        Toolkit.getDefaultToolkit().addAWTEventListener(event -> {
+            if (event.getID() == MouseEvent.MOUSE_PRESSED && keyboardNavigation) {
+                keyboardNavigation = false;
+                Component focused = manager.getFocusOwner();
+                if (focused instanceof AbstractButton button) button.setFocusPainted(false);
+                if (focused != null) focused.repaint();
+            }
+        }, AWTEvent.MOUSE_EVENT_MASK);
+    }
+
+    static boolean keyboardNavigation() { return keyboardNavigation; }
     static final Color GOLD = Color.decode("#975521");
     static final Color RED = Color.decode("#A13239");
     static final Color GREEN = Color.decode("#23664E");
+    static final Cursor HAND = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR);
+    static final Cursor TEXT = Cursor.getPredefinedCursor(Cursor.TEXT_CURSOR);
+    static final int MEDIUM = 500;
     private static Font regular;
+    private static Font medium;
     private static Font semibold;
 
     static void setup() {
+        trackInput();
         regular = loadFont("Regular", Font.PLAIN);
+        medium = loadFont("Medium", Font.PLAIN);
         semibold = loadFont("SemiBold", Font.BOLD);
+        GraphicsEnvironment.getLocalGraphicsEnvironment().registerFont(regular);
+        GraphicsEnvironment.getLocalGraphicsEnvironment().registerFont(medium);
+        GraphicsEnvironment.getLocalGraphicsEnvironment().registerFont(semibold);
         FlatLightLaf.setup();
         FlatLaf.setUseNativeWindowDecorations(true);
         UIManager.put("defaultFont", new FontUIResource(type(13, Font.PLAIN)));
@@ -50,18 +89,14 @@ final class Theme {
         UIManager.put("Button.hoverBackground", SIDEBAR);
         UIManager.put("Button.pressedBackground", PALE_BLUE);
         UIManager.put("Button.paintShadow", false);
-        UIManager.put("Button.default.background", BLUE);
-        UIManager.put("Button.default.foreground", Color.WHITE);
-        UIManager.put("Button.default.borderColor", BLUE);
-        UIManager.put("Button.default.focusedBackground", BLUE);
-        UIManager.put("Button.default.hoverBackground", Color.decode("#124D97"));
-        UIManager.put("Button.default.pressedBackground", NAVY);
-        UIManager.put("Button.default.borderWidth", 1);
+        UIManager.put("Button.default.boldText", false);
         UIManager.put("ToggleButton.arc", RADIUS);
         UIManager.put("Component.accentColor", BLUE);
-        UIManager.put("Component.focusColor", Color.decode("#96BDEF"));
-        UIManager.put("Component.focusWidth", 1);
-        UIManager.put("Component.innerFocusWidth", 0.5f);
+        // Interactive controls keep their border width when focus changes.
+        UIManager.put("Component.focusWidth", 0);
+        UIManager.put("Component.innerFocusWidth", 0f);
+        UIManager.put("Component.focusedBorderColor", BLUE);
+        UIManager.put("Button.focusedBackground", PALE_BLUE);
         UIManager.put("TextComponent.arc", RADIUS);
         UIManager.put("Panel.background", CANVAS);
         UIManager.put("OptionPane.background", SURFACE);
@@ -103,7 +138,7 @@ final class Theme {
     }
 
     static Font type(int size, int weight) {
-        return (weight == Font.BOLD ? semibold : regular).deriveFont((float) size);
+        return (weight == Font.BOLD ? semibold : weight == MEDIUM ? medium : regular).deriveFont((float) size);
     }
 
     static JLabel label(String text, int size, int weight, Color color) {
@@ -118,13 +153,83 @@ final class Theme {
     }
 
     static JButton button(String name, Glyph icon, Runnable action) {
-        JButton button = new JButton(name);
+        return button(name, icon, ButtonVariant.SECONDARY, action);
+    }
+
+    enum ButtonVariant {
+        DEFAULT("#1758A8", "#FFFFFF", "#124D97", "#103E7D", false),
+        SECONDARY("#EEF1F6", "#25334B", "#E4EAF3", "#DBE3EF", false),
+        OUTLINE("#FFFFFF", "#25334B", "#F4F6FA", "#E8F1FF", true),
+        GHOST("#00000000", "#25334B", "#EEF1F6", "#E5EDF8", false),
+        DESTRUCTIVE("#FCEEEF", "#A13239", "#F8DFE2", "#F3D1D5", false);
+
+        private final String style;
+
+        ButtonVariant(String background, String foreground, String hover, String pressed, boolean outlined) {
+            style = """
+                    background: %1$s; foreground: %2$s; hoverBackground: %3$s; pressedBackground: %4$s;
+                    focusedBackground: %1$s;
+                    default.background: %1$s; default.foreground: %2$s; default.hoverBackground: %3$s;
+                    default.pressedBackground: %4$s; default.focusedBackground: %1$s;
+                    borderWidth: %5$d; default.borderWidth: %5$d; focusWidth: 0; innerFocusWidth: 0;
+                    borderColor: #D9E0EA; focusedBorderColor: #D9E0EA; hoverBorderColor: #D9E0EA; pressedBorderColor: #D9E0EA;
+                    default.borderColor: #D9E0EA; default.focusedBorderColor: #D9E0EA;
+                    default.hoverBorderColor: #D9E0EA; default.pressedBorderColor: #D9E0EA
+                    """.formatted(background, foreground, hover, pressed, outlined ? 1 : 0);
+        }
+    }
+
+    static JButton button(String name, Glyph icon, ButtonVariant variant, Runnable action) {
+        JButton button = new JButton(name) {
+            @Override protected void paintComponent(Graphics graphics) {
+                super.paintComponent(graphics);
+                paintKeyboardFocus(this, graphics);
+            }
+        };
+        keyboardFocusIndicator(button);
+        button.setCursor(HAND);
         button.putClientProperty(FlatClientProperties.MINIMUM_HEIGHT, CONTROL);
-        button.setFont(type(13, Font.BOLD));
+        button.putClientProperty(FlatClientProperties.STYLE, variant.style);
+        button.setFont(type(13, MEDIUM));
         button.setMargin(new Insets(5, 12, 5, 12));
         button.setIcon(icon);
         button.setIconTextGap(6);
-        button.addActionListener(event -> action.run());
+        if (action != null) button.addActionListener(event -> action.run());
+        return button;
+    }
+
+    private static void keyboardFocusIndicator(AbstractButton button) {
+        button.setRequestFocusEnabled(false);
+        button.setFocusPainted(false);
+        button.addFocusListener(new FocusAdapter() {
+            @Override public void focusGained(FocusEvent event) {
+                switch (event.getCause()) {
+                    case TRAVERSAL, TRAVERSAL_FORWARD, TRAVERSAL_BACKWARD,
+                            TRAVERSAL_UP, TRAVERSAL_DOWN -> button.setFocusPainted(keyboardNavigation);
+                    default -> button.setFocusPainted(false);
+                }
+            }
+            @Override public void focusLost(FocusEvent event) { button.setFocusPainted(false); }
+        });
+    }
+
+    private static void paintKeyboardFocus(AbstractButton button, Graphics graphics) {
+        if (!keyboardNavigation || !button.isFocusPainted() || !FlatUIUtils.isPermanentFocusOwner(button)) return;
+        Graphics2D pen = (Graphics2D) graphics.create();
+        pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        pen.setColor(button.getForeground());
+        pen.fillRoundRect((button.getWidth() - 20) / 2, button.getHeight() - 6, 20, 2, 2, 2);
+        pen.dispose();
+    }
+
+    static JToggleButton toggle(String name, Glyph icon, boolean selected) {
+        JToggleButton button = new JToggleButton(name, icon, selected) {
+            @Override protected void paintComponent(Graphics graphics) {
+                super.paintComponent(graphics);
+                paintKeyboardFocus(this, graphics);
+            }
+        };
+        keyboardFocusIndicator(button);
         return button;
     }
 
@@ -133,22 +238,7 @@ final class Theme {
     }
 
     static JButton primary(String name, Glyph icon, Runnable action) {
-        JButton button = button(name, icon, action);
-        button.putClientProperty(FlatClientProperties.STYLE, """
-                background: #1758A8; foreground: #FFFFFF; borderColor: #1758A8;
-                hoverBackground: #124D97; pressedBackground: #103E7D;
-                focusedBackground: #1758A8; disabledBackground: #E8EDF5
-                """);
-        button.setForeground(Color.WHITE);
-        return button;
-    }
-
-    static JButton danger(String name, Runnable action) {
-        JButton button = button(name, action);
-        button.putClientProperty(FlatClientProperties.STYLE,
-                "borderColor: #ECCDD1; hoverBackground: #F9E8EA; pressedBackground: #F5DADD");
-        button.setForeground(RED);
-        return button;
+        return button(name, icon, ButtonVariant.DEFAULT, action);
     }
 
     static JTextArea prose(String text, int rows, int columns) {
@@ -161,25 +251,26 @@ final class Theme {
         prose.setLineWrap(true);
         prose.setWrapStyleWord(true);
         prose.setCaretPosition(0);
+        prose.setCursor(TEXT);
         return prose;
     }
 
     static JButton iconButton(Glyph icon, String accessibleName, Runnable action) {
-        JButton button = button("", icon, action);
+        JButton button = button("", icon, ButtonVariant.GHOST, action);
         button.setMargin(new Insets(5, 8, 5, 8));
         button.setToolTipText(accessibleName);
         button.getAccessibleContext().setAccessibleName(accessibleName);
         return button;
     }
 
-    static void toggleStyle(AbstractButton button, Color background, boolean selected) {
+    static void toggleStyle(JToggleButton button, Color background, boolean selected) {
+        button.setCursor(HAND);
         button.putClientProperty(FlatClientProperties.STYLE,
                 "background: " + hex(selected ? PALE_BLUE : background) + "; selectedBackground: " + hex(PALE_BLUE)
-                        + "; selectedForeground: " + hex(BLUE) + "; borderColor: "
-                        + hex(selected ? Color.decode("#C8DAF7") : background)
+                        + "; selectedForeground: " + hex(BLUE) + "; borderWidth: 0; focusWidth: 0; innerFocusWidth: 0"
                         + "; hoverBackground: #E9EFF9; pressedBackground: #DDE8F9; minimumHeight: 36");
         button.setForeground(selected ? BLUE : MUTED);
-        button.setFont(type(13, selected ? Font.BOLD : Font.PLAIN));
+        button.setFont(type(13, selected ? MEDIUM : Font.PLAIN));
     }
 
     private static String hex(Color color) { return String.format("#%06X", color.getRGB() & 0xffffff); }
@@ -225,7 +316,16 @@ final class Theme {
     }
 
     static JPanel surface(LayoutManager layout, int inset) {
+        return surface(layout, inset, false);
+    }
+
+    static JPanel tableSurface() {
+        return surface(new BorderLayout(), 1, true);
+    }
+
+    private static JPanel surface(LayoutManager layout, int inset, boolean table) {
         JPanel panel = new JPanel(layout) {
+            @Override protected boolean isPaintingOrigin() { return table; }
             @Override protected void paintComponent(Graphics graphics) {
                 Graphics2D pen = (Graphics2D) graphics.create();
                 pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -237,7 +337,8 @@ final class Theme {
 
             @Override protected void paintChildren(Graphics graphics) {
                 Graphics2D pen = (Graphics2D) graphics.create();
-                pen.clip(new RoundRectangle2D.Float(0, 0, getWidth(), getHeight(), SURFACE_RADIUS, SURFACE_RADIUS));
+                pen.clip(new RoundRectangle2D.Float(1, 1, getWidth() - 2, getHeight() - 2,
+                        SURFACE_RADIUS - 2, SURFACE_RADIUS - 2));
                 super.paintChildren(pen);
                 pen.dispose();
             }
@@ -268,7 +369,7 @@ final class Theme {
     }
 
     static JLabel statusLabel(String text, Color ink) {
-        JLabel label = label(text, 12, Font.BOLD, ink);
+        JLabel label = label(text, 12, MEDIUM, ink);
         label.setIcon(dot(ink));
         label.setIconTextGap(6);
         return label;
@@ -306,7 +407,7 @@ final class Theme {
 
         Badge() {
             setOpaque(false);
-            setFont(type(12, Font.BOLD));
+            setFont(type(12, MEDIUM));
             setIconTextGap(5);
             setBorder(new EmptyBorder(4, 8, 4, 8));
         }
@@ -334,20 +435,20 @@ final class Theme {
 
     static Icon dot(Color ink) {
         return new Icon() {
-            @Override public int getIconWidth() { return 7; }
-            @Override public int getIconHeight() { return 7; }
+            @Override public int getIconWidth() { return 5; }
+            @Override public int getIconHeight() { return 5; }
             @Override public void paintIcon(Component component, Graphics graphics, int x, int y) {
                 Graphics2D pen = (Graphics2D) graphics.create();
                 pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 pen.setColor(ink);
-                pen.fillOval(x, y, 7, 7);
+                pen.fillOval(x, y, 5, 5);
                 pen.dispose();
             }
         };
     }
 
     enum Glyph implements Icon {
-        CAMPUS, CALENDAR, ATTENDANCE, VIDEO, NOTICE, PET, EXIT, ADD, LEFT, RIGHT, NORTH_EAST, LINK;
+        CAMPUS, CALENDAR, ATTENDANCE, VIDEO, NOTICE, PET, EXIT, LEFT, RIGHT, NORTH_EAST, ACCOUNT, REFRESH;
 
         @Override public int getIconWidth() { return 18; }
         @Override public int getIconHeight() { return 18; }
@@ -357,65 +458,113 @@ final class Theme {
             Graphics2D pen = (Graphics2D) graphic.create(x, y, 18, 18);
             pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             pen.setColor(component.getForeground());
-            pen.setStroke(new BasicStroke(1.45f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            pen.setStroke(new BasicStroke(1.9f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            pen.scale(0.75, 0.75);
             switch (this) {
                 case CAMPUS -> {
-                    pen.drawPolygon(new int[]{3, 3, 7, 11, 15, 15, 12, 6},
-                            new int[]{11, 4, 7, 7, 4, 11, 15, 15}, 8);
-                    pen.drawLine(6, 10, 6, 11);
-                    pen.drawLine(12, 10, 12, 11);
+                    poly(pen, 4, 15, 4, 5, 9, 9, 15, 9, 20, 5, 20, 15, 16, 20, 8, 20, 4, 15);
+                    pen.drawLine(8, 13, 8, 14);
+                    pen.drawLine(16, 13, 16, 14);
                 }
+                // Navigation silhouettes adapted from Lucide. See campuspet/icons/LICENSE.txt.
                 case CALENDAR -> {
-                    pen.drawRoundRect(2, 4, 14, 12, 3, 3);
-                    pen.drawLine(2, 8, 16, 8);
-                    pen.drawLine(6, 2, 6, 5);
-                    pen.drawLine(12, 2, 12, 5);
+                    pen.drawRoundRect(3, 4, 18, 18, 4, 4);
+                    pen.drawLine(3, 10, 21, 10);
+                    pen.drawLine(8, 2, 8, 6);
+                    pen.drawLine(16, 2, 16, 6);
+                    for (int dot = 8; dot <= 16; dot += 4) {
+                        pen.drawLine(dot, 14, dot, 14);
+                        pen.drawLine(dot, 18, dot, 18);
+                    }
                 }
                 case ATTENDANCE -> {
-                    pen.drawRoundRect(3, 2, 12, 14, 3, 3);
-                    pen.drawPolyline(new int[]{6, 8, 12}, new int[]{9, 11, 7}, 3);
+                    Path2D clipboard = new Path2D.Double();
+                    clipboard.moveTo(16, 4);
+                    clipboard.lineTo(18, 4);
+                    clipboard.quadTo(20, 4, 20, 6);
+                    clipboard.lineTo(20, 20);
+                    clipboard.quadTo(20, 22, 18, 22);
+                    clipboard.lineTo(6, 22);
+                    clipboard.quadTo(4, 22, 4, 20);
+                    clipboard.lineTo(4, 6);
+                    clipboard.quadTo(4, 4, 6, 4);
+                    clipboard.lineTo(8, 4);
+                    pen.draw(clipboard);
+                    pen.drawRoundRect(8, 2, 8, 4, 2, 2);
+                    poly(pen, 9, 14, 11, 16, 15, 12);
                 }
                 case VIDEO -> {
-                    pen.drawRoundRect(2, 4, 14, 10, 3, 3);
-                    pen.drawPolygon(new int[]{8, 8, 12}, new int[]{7, 11, 9}, 3);
+                    pen.drawRoundRect(2, 6, 14, 12, 4, 4);
+                    poly(pen, 16, 10.5, 22, 7, 22, 17, 16, 13);
                 }
                 case NOTICE -> {
-                    pen.drawRoundRect(3, 2, 12, 14, 3, 3);
-                    pen.drawLine(6, 7, 12, 7);
-                    pen.drawLine(6, 11, 10, 11);
+                    Path2D page = new Path2D.Double();
+                    page.moveTo(15, 2);
+                    page.lineTo(6, 2);
+                    page.quadTo(4, 2, 4, 4);
+                    page.lineTo(4, 20);
+                    page.quadTo(4, 22, 6, 22);
+                    page.lineTo(18, 22);
+                    page.quadTo(20, 22, 20, 20);
+                    page.lineTo(20, 7);
+                    page.closePath();
+                    pen.draw(page);
+                    poly(pen, 14, 2, 14, 8, 20, 8);
+                    pen.drawLine(8, 9, 10, 9);
+                    pen.drawLine(8, 13, 16, 13);
+                    pen.drawLine(8, 17, 16, 17);
                 }
                 case PET -> {
-                    pen.drawRoundRect(2, 2, 14, 14, 3, 3);
-                    pen.drawOval(5, 5, 2, 2);
-                    pen.drawPolyline(new int[]{3, 8, 11, 13, 15}, new int[]{13, 9, 12, 10, 12}, 5);
+                    pen.drawRoundRect(3, 3, 18, 18, 4, 4);
+                    pen.drawOval(7, 7, 4, 4);
+                    poly(pen, 6, 21, 16.5, 10.5, 21, 15);
                 }
                 case EXIT -> {
-                    pen.drawPolyline(new int[]{9, 3, 3, 9}, new int[]{3, 3, 15, 15}, 4);
-                    pen.drawLine(7, 9, 15, 9);
-                    pen.drawPolyline(new int[]{12, 15, 12}, new int[]{6, 9, 12}, 3);
+                    Path2D door = new Path2D.Double();
+                    door.moveTo(9, 21);
+                    door.lineTo(5, 21);
+                    door.quadTo(3, 21, 3, 19);
+                    door.lineTo(3, 5);
+                    door.quadTo(3, 3, 5, 3);
+                    door.lineTo(9, 3);
+                    pen.draw(door);
+                    poly(pen, 16, 17, 21, 12, 16, 7);
+                    pen.drawLine(21, 12, 9, 12);
                 }
-                case ADD -> {
-                    pen.drawLine(4, 9, 14, 9);
-                    pen.drawLine(9, 4, 9, 14);
-                }
-                case LEFT -> pen.drawPolyline(new int[]{11, 7, 11}, new int[]{4, 9, 14}, 3);
-                case RIGHT -> pen.drawPolyline(new int[]{7, 11, 7}, new int[]{4, 9, 14}, 3);
+                case LEFT -> poly(pen, 15, 18, 9, 12, 15, 6);
+                case RIGHT -> poly(pen, 9, 18, 15, 12, 9, 6);
                 case NORTH_EAST -> {
-                    pen.drawLine(5, 13, 13, 5);
-                    pen.drawPolyline(new int[]{7, 13, 13}, new int[]{5, 5, 11}, 3);
+                    poly(pen, 7, 7, 17, 7, 17, 17);
+                    pen.drawLine(7, 17, 17, 7);
                 }
-                case LINK -> {
-                    pen.drawRoundRect(2, 6, 8, 6, 5, 5);
-                    pen.drawRoundRect(8, 6, 8, 6, 5, 5);
+                case ACCOUNT -> {
+                    pen.drawOval(7, 3, 10, 10);
+                    pen.drawArc(4, 13, 16, 16, 0, 180);
+                }
+                case REFRESH -> {
+                    pen.drawArc(3, 3, 18, 18, 22, 155);
+                    pen.drawArc(3, 3, 18, 18, 202, 155);
+                    poly(pen, 21, 3, 21, 9, 15, 9);
+                    poly(pen, 3, 21, 3, 15, 9, 15);
                 }
             }
             pen.dispose();
+        }
+
+        private static void poly(Graphics2D pen, double... points) {
+            Path2D line = new Path2D.Double();
+            line.moveTo(points[0], points[1]);
+            for (int index = 2; index < points.length; index += 2) line.lineTo(points[index], points[index + 1]);
+            pen.draw(line);
         }
     }
 
     static JScrollPane scroll(Component component) {
         JScrollPane scroll = new JScrollPane(component);
-        if (component instanceof JTable table) scroll.setColumnHeaderView(table.getTableHeader());
+        if (component instanceof JTable table) {
+            scroll.setColumnHeaderView(table.getTableHeader());
+            scroll.getViewport().setScrollMode(JViewport.SIMPLE_SCROLL_MODE);
+        }
         scroll.setBorder(BorderFactory.createEmptyBorder());
         scroll.getViewport().setOpaque(false);
         scroll.setOpaque(false);

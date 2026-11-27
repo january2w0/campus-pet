@@ -9,6 +9,7 @@ import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.List;
+import java.util.function.IntConsumer;
 
 import static campuspet.Theme.*;
 
@@ -16,11 +17,17 @@ final class DataTable extends JTable {
     record Progress(Integer percent) {}
 
     private static final Border CELL_PADDING = new EmptyBorder(0, TABLE_INSET, 0, TABLE_INSET);
-    private static final Border SELECTED_LEAD = BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(0, 2, 0, 0, BLUE), new EmptyBorder(0, TABLE_INSET - 2, 0, TABLE_INSET));
+    private static final Border KEYBOARD_FOCUS = BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(0, 0, 1, 0, BLUE), new EmptyBorder(0, TABLE_INSET, 0, TABLE_INSET));
+    private final Font titleFont = type(13, MEDIUM);
     private int hoverRow = -1;
+    private int linkRow = -1;
 
     DataTable(String[] columns, List<Object[]> rows) {
+        this(columns, rows, null);
+    }
+
+    DataTable(String[] columns, List<Object[]> rows, IntConsumer open) {
         super(new DefaultTableModel(rows.toArray(Object[][]::new), columns) {
             @Override public boolean isCellEditable(int row, int column) { return false; }
         });
@@ -36,7 +43,7 @@ final class DataTable extends JTable {
         setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         getTableHeader().setReorderingAllowed(false);
         getTableHeader().setPreferredSize(new Dimension(0, 36));
-        JLabel heading = label("", 12, Font.BOLD, MUTED);
+        JLabel heading = label("", 12, MEDIUM, MUTED);
         heading.setOpaque(true);
         heading.setBackground(CANVAS);
         heading.setBorder(BorderFactory.createCompoundBorder(
@@ -51,6 +58,7 @@ final class DataTable extends JTable {
             private final JPanel badgeCell = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 8));
 
             {
+                putClientProperty("html.disable", true);
                 badgeCell.setBorder(CELL_PADDING);
                 badgeCell.add(badge);
             }
@@ -58,35 +66,79 @@ final class DataTable extends JTable {
             @Override
             public Component getTableCellRendererComponent(JTable table, Object value, boolean selected,
                                                             boolean focused, int row, int column) {
-                super.getTableCellRendererComponent(table, value, selected, focused, row, column);
-                Color background = selected ? PALE_BLUE : row == hoverRow ? CANVAS : SURFACE;
+                Color background = row == hoverRow ? CANVAS : SURFACE;
                 if (value instanceof Progress progress) return progressCell.render(progress.percent(), background);
                 if (statusColor(value) != null) {
                     badge.display(value);
                     badgeCell.setBackground(background);
                     return badgeCell;
                 }
-                putClientProperty("html.disable", true);
-                setToolTipText(value == null ? null : value.toString());
-                setFont(column == 0 ? type(14, Font.BOLD) : type(13, Font.PLAIN));
-                setForeground(column == 0 ? INK : MUTED);
+                setText(value == null ? "" : value.toString());
+                setFont(column == 0 ? titleFont : table.getFont());
+                setForeground(column == 0 ? row == linkRow ? BLUE : INK : MUTED);
                 setBackground(background);
-                setBorder(column == 0 && selected ? SELECTED_LEAD : CELL_PADDING);
+                setBorder(column == 0 && focused && keyboardNavigation() ? KEYBOARD_FOCUS : CELL_PADDING);
                 return this;
             }
         });
         MouseAdapter hover = new MouseAdapter() {
-            @Override public void mouseMoved(MouseEvent event) { highlight(rowAtPoint(event.getPoint())); }
-            @Override public void mouseExited(MouseEvent event) { highlight(-1); }
+            @Override public void mouseMoved(MouseEvent event) {
+                Point point = event.getPoint();
+                highlight(rowAtPoint(point), open == null ? -1 : titleAt(point));
+            }
+            @Override public void mouseExited(MouseEvent event) { highlight(-1, -1); }
+            @Override public void mouseClicked(MouseEvent event) {
+                if (open != null && SwingUtilities.isLeftMouseButton(event) && event.getClickCount() == 1) {
+                    int row = titleAt(event.getPoint());
+                    if (row >= 0) open.accept(row);
+                }
+            }
         };
         addMouseListener(hover);
         addMouseMotionListener(hover);
+        if (open != null) {
+            getInputMap().put(KeyStroke.getKeyStroke("ENTER"), "showDetails");
+            getActionMap().put("showDetails", new AbstractAction() {
+                @Override public void actionPerformed(java.awt.event.ActionEvent event) {
+                    int row = getSelectedRow();
+                    if (row >= 0) open.accept(row);
+                }
+            });
+        }
     }
 
-    private void highlight(int row) {
-        if (hoverRow == row) return;
+    private void highlight(int row, int title) {
+        if (hoverRow == row && linkRow == title) return;
+        int previous = hoverRow;
         hoverRow = row;
-        repaint();
+        linkRow = title;
+        setCursor(title < 0 ? Cursor.getDefaultCursor() : HAND);
+        if (previous >= 0 && previous != row) repaintRow(previous);
+        if (row >= 0) repaintRow(row);
+    }
+
+    private void repaintRow(int row) {
+        repaint(0, getCellRect(row, 0, true).y, getWidth(), getRowHeight(row));
+    }
+
+    @Override public String getToolTipText(MouseEvent event) {
+        Point point = event.getPoint();
+        int row = rowAtPoint(point);
+        int column = columnAtPoint(point);
+        if (row < 0 || column < 0) return null;
+        Object value = getValueAt(row, column);
+        return value == null || value instanceof Progress || statusColor(value) != null ? null : value.toString();
+    }
+
+    private int titleAt(Point point) {
+        int row = rowAtPoint(point);
+        if (row < 0 || columnAtPoint(point) != 0) return -1;
+        Rectangle cell = getCellRect(row, 0, false);
+        FontMetrics font = getFontMetrics(titleFont);
+        int width = Math.min(cell.width - TABLE_INSET * 2, font.stringWidth(getValueAt(row, 0).toString()));
+        int height = font.getHeight();
+        Rectangle title = new Rectangle(cell.x + TABLE_INSET, cell.y + (cell.height - height) / 2, width, height);
+        return title.contains(point) ? row : -1;
     }
 
     private static final class ProgressCell extends JPanel {

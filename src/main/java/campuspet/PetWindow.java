@@ -6,7 +6,6 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Ellipse2D;
 import java.awt.image.BufferedImage;
-import java.util.function.Consumer;
 
 final class PetWindow extends JWindow {
     static final int MIN_SIZE = 48;
@@ -17,8 +16,8 @@ final class PetWindow extends JWindow {
     private int dueCount;
 
     PetWindow(CampusPet app) {
+        setAutoRequestFocus(false);
         setFocusableWindowState(false);
-        if (isAlwaysOnTopSupported()) setAlwaysOnTop(true);
         setSize(DEFAULT_SIZE, DEFAULT_SIZE);
         GraphicsDevice device = getGraphicsConfiguration().getDevice();
         if (device.isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT)) {
@@ -53,12 +52,12 @@ final class PetWindow extends JWindow {
         face.setToolTipText("캠퍼스 펫 열기 · 드래그로 이동");
         setContentPane(face);
 
-        MouseAdapter dragging = mouseActions(app::toggleDashboard, app::movePet, app);
+        MouseAdapter dragging = mouseActions(app);
         face.addMouseListener(dragging);
         face.addMouseMotionListener(dragging);
     }
 
-    private MouseAdapter mouseActions(Runnable open, Consumer<Point> save, CampusPet app) {
+    private MouseAdapter mouseActions(CampusPet app) {
         return new MouseAdapter() {
             private Point start;
             private Point origin;
@@ -91,9 +90,9 @@ final class PetWindow extends JWindow {
                 start = null;
                 if (moved) {
                     place(getX(), getY());
-                    save.accept(getLocation());
+                    app.movePet(getLocation());
                 } else {
-                    open.run();
+                    app.toggleDashboard();
                 }
             }
         };
@@ -101,16 +100,14 @@ final class PetWindow extends JWindow {
 
     private void popup(MouseEvent event, CampusPet app) {
         JPopupMenu menu = new JPopupMenu();
-        JMenuItem calendar = new JMenuItem("캘린더 열기", Theme.Glyph.CALENDAR);
-        calendar.addActionListener(ignored -> app.openCalendar());
-        menu.add(calendar);
-        JMenuItem picture = new JMenuItem("펫 설정", Theme.Glyph.PET);
-        picture.addActionListener(ignored -> app.openPetSettings());
-        menu.add(picture);
-        JCheckBoxMenuItem top = new JCheckBoxMenuItem("항상 위에 표시", isAlwaysOnTop());
-        top.setEnabled(isAlwaysOnTopSupported());
-        top.addActionListener(ignored -> setAlwaysOnTop(top.isSelected()));
-        menu.add(top);
+        if (app.hasSchoolSession()) {
+            JMenuItem settings = new JMenuItem("펫 설정", Theme.Glyph.PET);
+            settings.addActionListener(ignored -> app.openPetSettings());
+            menu.add(settings);
+        }
+        JMenuItem hide = new JMenuItem("펫 숨기기");
+        hide.addActionListener(ignored -> app.setPetVisible(false));
+        menu.add(hide);
         menu.addSeparator();
         JMenuItem exit = new JMenuItem("앱 종료", Theme.Glyph.EXIT);
         exit.addActionListener(ignored -> app.exit());
@@ -128,9 +125,17 @@ final class PetWindow extends JWindow {
 
     void resizeTo(int size) {
         size = Math.max(MIN_SIZE, Math.min(MAX_SIZE, size));
+        Rectangle previous = getBounds();
+        Point next = centeredLocation(previous, size);
+        GraphicsConfiguration screen = screenAt(previous.x + previous.width / 2, previous.y + previous.height / 2);
         setSize(size, size);
         updateShape();
-        place(getX(), getY());
+        if (screen != null) placeInside(screen, next.x, next.y);
+        else place(next.x, next.y);
+    }
+
+    static Point centeredLocation(Rectangle previous, int size) {
+        return new Point(previous.x + previous.width / 2 - size / 2, previous.y + previous.height / 2 - size / 2);
     }
 
     private void updateShape() {
@@ -146,21 +151,28 @@ final class PetWindow extends JWindow {
     }
 
     void place(Integer x, Integer y) {
-        if (x != null && y != null) {
-            for (GraphicsDevice device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
-                GraphicsConfiguration configuration = device.getDefaultConfiguration();
-                Rectangle area = configuration.getBounds();
-                if (!area.contains(x, y)) continue;
-                Insets insets = Toolkit.getDefaultToolkit().getScreenInsets(configuration);
-                int left = area.x + insets.left;
-                int top = area.y + insets.top;
-                setLocation(Math.max(left, Math.min(x, area.x + area.width - insets.right - getWidth())),
-                        Math.max(top, Math.min(y, area.y + area.height - insets.bottom - getHeight())));
-                return;
-            }
+        GraphicsConfiguration configuration = x == null || y == null ? null : screenAt(x, y);
+        if (configuration != null) {
+            placeInside(configuration, x, y);
+            return;
         }
         Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
         setLocation(screen.x + screen.width - getWidth() - 25, screen.y + screen.height - getHeight() - 28);
+    }
+
+    private static GraphicsConfiguration screenAt(int x, int y) {
+        for (GraphicsDevice device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
+            GraphicsConfiguration screen = device.getDefaultConfiguration();
+            if (screen.getBounds().contains(x, y)) return screen;
+        }
+        return null;
+    }
+
+    private void placeInside(GraphicsConfiguration screen, int x, int y) {
+        Rectangle area = screen.getBounds();
+        Insets insets = Toolkit.getDefaultToolkit().getScreenInsets(screen);
+        setLocation(Math.max(area.x + insets.left, Math.min(x, area.x + area.width - insets.right - getWidth())),
+                Math.max(area.y + insets.top, Math.min(y, area.y + area.height - insets.bottom - getHeight())));
     }
 
     static void drawAvatar(Graphics2D pen, BufferedImage photo, int x, int y, int size) {

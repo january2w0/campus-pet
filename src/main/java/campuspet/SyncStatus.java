@@ -1,0 +1,74 @@
+package campuspet;
+
+import javax.swing.*;
+import javax.swing.border.EmptyBorder;
+import java.awt.*;
+import java.awt.event.ComponentAdapter;
+import java.awt.event.ComponentEvent;
+
+final class SyncStatus extends JLabel {
+    private final JLayeredPane layer;
+    private final Timer fade;
+    private final Timer dismiss;
+    private float opacity;
+    private boolean showing;
+
+    SyncStatus(JLayeredPane layer) {
+        this.layer = layer;
+        setFont(Theme.type(12, Font.PLAIN));
+        setForeground(Color.WHITE);
+        setBorder(new EmptyBorder(5, 10, 5, 10));
+        setVisible(false);
+        fade = new Timer(16, event -> advance());
+        dismiss = new Timer(4_000, event -> clear());
+        dismiss.setRepeats(false);
+        layer.add(this, JLayeredPane.PALETTE_LAYER);
+        layer.addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent event) { position(); }
+        });
+    }
+
+    void display(String message, boolean temporary) {
+        if (message.isBlank()) { clear(); return; }
+        dismiss.stop();
+        setText(message);
+        position();
+        setVisible(true);
+        showing = true;
+        if (opacity < 1f) fade.start();
+        if (temporary) dismiss.restart();
+    }
+
+    void clear() {
+        dismiss.stop();
+        showing = false;
+        if (isVisible()) fade.start();
+    }
+
+    private void position() {
+        Dimension size = getPreferredSize();
+        int width = Math.min(size.width, Math.max(0, layer.getWidth() - 40));
+        setBounds(layer.getWidth() - 20 - width, layer.getHeight() - 12 - size.height, width, size.height);
+    }
+
+    private void advance() {
+        opacity = showing ? Math.min(1f, opacity + 0.09f) : Math.max(0f, opacity - 0.07f);
+        if (opacity == 0f || opacity == 1f) {
+            fade.stop();
+            if (!showing) setVisible(false);
+        }
+        repaint();
+    }
+
+    @Override public boolean contains(int x, int y) { return false; }
+
+    @Override protected void paintComponent(Graphics graphics) {
+        Graphics2D pen = (Graphics2D) graphics.create();
+        pen.setComposite(AlphaComposite.SrcOver.derive(opacity * 0.94f));
+        pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        pen.setColor(Theme.NAVY);
+        pen.fillRoundRect(0, 0, getWidth(), getHeight(), 8, 8);
+        super.paintComponent(pen);
+        pen.dispose();
+    }
+}

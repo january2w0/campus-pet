@@ -1,109 +1,194 @@
 package campuspet;
 
 import javax.swing.*;
-import javax.swing.border.EmptyBorder;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyleConstants;
+import javax.swing.text.html.HTMLEditorKit;
+import javax.swing.text.html.StyleSheet;
 import java.awt.*;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 import static campuspet.AcademicData.*;
 import static campuspet.Theme.*;
 
 final class ItemDetails {
-    static final int WIDTH = 690;
-    private static final int CONTENT_WIDTH = WIDTH - 2 * AppDialog.PADDING - 12;
+    static final int WIDTH = 980;
+    private static final int FACTS_WIDTH = 232;
+    private static final int COLUMN_GAP = 20;
     private static final Set<String> PORTAL_FIELDS =
             Set.of("제출방식", "게시일", "마감일", "배점", "지각제출", "점수공개");
 
     record Fact(String label, String value) {}
     record Content(String body, List<Fact> facts) {}
 
-    static JPanel create(Item item, String course, List<Revision> revisions) {
+    static boolean sameContent(Item before, Item after) {
+        return before.title().equals(after.title()) && before.displayState() == after.displayState()
+                && Objects.equals(before.due(), after.due())
+                && Objects.equals(before.submittedAt(), after.submittedAt())
+                && Objects.equals(before.exam(), after.exam())
+                && Objects.equals(before.noticeExam(), after.noticeExam())
+                && before.detail().equals(after.detail())
+                && Objects.equals(before.formattedBody(), after.formattedBody())
+                && Objects.equals(before.statistics(), after.statistics());
+    }
+
+    static JPanel create(Item item, String course, String emptyBody) {
         JPanel detail = section(new BorderLayout(0, 20), 0);
         JPanel heading = section(new BorderLayout(0, 10), 0);
+        JTextArea title = prose(item.title(), 0, 0);
+        title.setFont(type(24, Font.BOLD));
+        title.setSize(WIDTH - 2 * AppDialog.PADDING - 12, Short.MAX_VALUE);
+        heading.add(title, BorderLayout.CENTER);
+        detail.add(heading, BorderLayout.NORTH);
+
         var kind = new Badge();
         kind.display(item.kind());
         JPanel badges = row(8, kind);
         heading.add(badges, BorderLayout.NORTH);
-
-        JTextArea title = prose(item.title(), 0, 0);
-        title.setFont(type(24, Font.BOLD));
-        title.setSize(CONTENT_WIDTH, Short.MAX_VALUE);
-        heading.add(title, BorderLayout.CENTER);
-
         Content content = portalContent(item);
         List<Fact> facts = new ArrayList<>();
         facts.add(new Fact("과목", course));
-        if (item.due() != null) facts.add(new Fact(item.kind() == Kind.EXAM ? "시험 일시" : "마감", EntryForms.format(item.due())));
-        if (item.submittedAt() != null) facts.add(new Fact("제출 시각", EntryForms.format(item.submittedAt())));
-        if (item.progress() != null) facts.add(new Fact("진도", item.progress() + "%"));
-        if (item.kind() == Kind.ASSIGNMENT || item.kind() == Kind.VIDEO) {
+        if (item.noticeExam() != null) facts.add(new Fact("시험 일시", item.noticeExam().display()));
+        if (item.kind() == Kind.EXAM && !item.isPersonalSchedule()) {
+            if (item.exam() != null && item.exam().startsAt() != null) {
+                facts.add(new Fact("시작 시간", formatDateTime(item.exam().startsAt())));
+            }
+            if (item.due() != null) facts.add(new Fact("종료 시간", formatDateTime(item.due())));
+            if (item.exam() != null && item.exam().scoreRelease() != null && !item.exam().scoreRelease().isBlank()) {
+                facts.add(new Fact("점수 공개 일시", item.exam().scoreRelease()));
+            }
+        } else if (item.due() != null) {
+            facts.add(new Fact(item.kind() == Kind.EXAM ? "시험 일시" : "마감", formatDateTime(item.due())));
+        }
+        if (item.submittedAt() != null) facts.add(new Fact("제출 시각", formatDateTime(item.submittedAt())));
+        if (item.isPersonalSchedule()) {
+            badges.add(statusLabel("직접 추가", MUTED));
+        } else if (item.kind() == Kind.ASSIGNMENT) {
             var state = new Badge();
             state.display(item.displayState());
             badges.add(state);
         }
         facts.addAll(content.facts());
-        int columns = Math.min(3, facts.size());
-        JPanel overview = surface(new GridLayout(0, columns, 16, 12), INSET);
+        JPanel overview = surface(new BorderLayout(), INSET);
+        JPanel fields = stack();
+        overview.add(fields);
         for (Fact fact : facts) {
             JPanel cell = section(new BorderLayout(0, 4), 0);
+            cell.setAlignmentX(Component.LEFT_ALIGNMENT);
             cell.add(label(fact.label(), 12, Font.PLAIN, MUTED), BorderLayout.NORTH);
             JTextArea value = prose(fact.value(), 0, 0);
-            value.setFont(type(14, Font.BOLD));
-            value.setSize((CONTENT_WIDTH - 2 * INSET - (columns - 1) * GUTTER) / columns, Short.MAX_VALUE);
+            value.setFont(type(14, MEDIUM));
+            value.setSize(FACTS_WIDTH - 2 * INSET - 10, Short.MAX_VALUE);
             value.setToolTipText(fact.value());
             cell.add(value, BorderLayout.CENTER);
-            overview.add(cell);
+            if (fields.getComponentCount() != 0) fields.add(Box.createVerticalStrut(12));
+            fields.add(cell);
         }
-        JPanel top = section(new BorderLayout(0, 16), 0);
-        top.add(heading, BorderLayout.NORTH);
-        top.add(overview, BorderLayout.CENTER);
-        detail.add(top, BorderLayout.NORTH);
-
-        String text = content.body().isBlank() ? "등록된 본문이 없습니다" : content.body();
-        JScrollPane body = reader(text, content.body().isBlank() ? MUTED : INK);
-        if (revisions.isEmpty()) {
-            JPanel reading = section(new BorderLayout(0, 8), 0);
-            reading.add(label("본문", 14, Font.BOLD, INK), BorderLayout.NORTH);
-            reading.add(body, BorderLayout.CENTER);
-            detail.add(reading, BorderLayout.CENTER);
-        } else {
-            JTabbedPane tabs = new JTabbedPane();
-            tabs.addTab("본문", body);
-            StringBuilder history = new StringBuilder();
-            for (Revision revision : revisions) {
-                if (!history.isEmpty()) history.append("\n\n");
-                history.append(EntryForms.format(revision.changedAt())).append(" 변경\n").append(revision.previousTitle());
-                if (revision.previousDue() != null) history.append("\n이전 마감  ").append(EntryForms.format(revision.previousDue()));
-                if (!revision.previousDetail().isBlank()) history.append("\n\n").append(revision.previousDetail());
-            }
-            tabs.addTab("변경 이력 " + revisions.size(), reader(history.toString(), INK));
-            detail.add(tabs, BorderLayout.CENTER);
-        }
+        String text = content.body().isBlank() ? emptyBody : content.body();
+        boolean rich = item.formattedBody() != null;
+        JEditorPane editor = rich ? tableReader(item.formattedBody()) : textReader(text, content.body().isBlank() ? MUTED : INK);
+        detail.add(readingPane(editor, rich, item.statistics(), overview), BorderLayout.CENTER);
         return detail;
     }
 
-    private static JScrollPane reader(String value, Color ink) {
+    private static JPanel readingPane(JEditorPane editor, boolean rich, AssignmentStats stats, JPanel facts) {
+        editor.setEditable(false);
+        editor.setOpaque(false);
+        editor.setCursor(TEXT);
+        editor.setCaretPosition(0);
+        editor.setBorder(BorderFactory.createEmptyBorder());
+        JPanel body = surface(new BorderLayout(), INSET);
+        body.add(editor);
+        var feedback = stats == null || stats.feedback().isBlank() ? null : prose(stats.feedback(), 0, 0);
+        var chart = stats == null || stats.distribution().isEmpty() ? null : new ScoreDistributionChart(stats.distribution());
+        int columnWidth = WIDTH - 2 * AppDialog.PADDING - 12 - FACTS_WIDTH - COLUMN_GAP;
+        JPanel column = new JPanel(new BorderLayout(0, GUTTER)) {
+            @Override public Dimension getPreferredSize() {
+                int width = getParent() instanceof JViewport port && port.getWidth() > 0
+                        ? port.getWidth() : columnWidth;
+                int bodyWidth = Math.max(120, width);
+                if (rich) bodyWidth = Math.max(bodyWidth, editor.getMinimumSize().width + 2 * INSET);
+                if (chart != null) bodyWidth = Math.max(bodyWidth, chart.getPreferredSize().width + 2 * INSET);
+                editor.getUI().getRootView(editor).setSize(bodyWidth - 2 * INSET, Short.MAX_VALUE);
+                if (feedback != null) feedback.getUI().getRootView(feedback).setSize(bodyWidth - 2 * INSET, Short.MAX_VALUE);
+                return new Dimension(bodyWidth, super.getPreferredSize().height);
+            }
+        };
+        column.setOpaque(false);
+        column.add(body, BorderLayout.NORTH);
+        if (stats != null) column.add(statisticsPane(stats, feedback, chart), BorderLayout.CENTER);
+        JScrollPane reader = scroll(column);
+        reader.setPreferredSize(new Dimension(columnWidth, Math.max(280, Math.min(530, column.getPreferredSize().height))));
+
+        JPanel side = section(new BorderLayout(), 0);
+        side.add(facts, BorderLayout.NORTH);
+        side.setPreferredSize(new Dimension(FACTS_WIDTH, facts.getPreferredSize().height));
+        JPanel content = section(new BorderLayout(COLUMN_GAP, 0), 0);
+        content.add(reader, BorderLayout.CENTER);
+        content.add(side, BorderLayout.EAST);
+        return content;
+    }
+
+    private static JPanel statisticsPane(AssignmentStats stats, JTextArea feedback, ScoreDistributionChart chart) {
+        JPanel panel = surface(new BorderLayout(0, GUTTER), INSET);
+        JPanel overview = stack();
+        JLabel heading = label("평가·통계", 18, Font.BOLD, INK);
+        overview.add(stats.score().isBlank() ? row(0, heading)
+                : bar(heading, row(8, label("내 평가점수", 13, MEDIUM, MUTED), label(stats.score(), 22, Font.BOLD, BLUE))));
+        if (feedback != null) {
+            overview.add(Box.createVerticalStrut(10));
+            overview.add(row(0, label("평가의견", 12, MEDIUM, MUTED)));
+            overview.add(feedback);
+        }
+        if (!stats.participation().isBlank()) {
+            overview.add(Box.createVerticalStrut(10));
+            overview.add(row(0, label(stats.participation(), 13, Font.PLAIN, MUTED)));
+        }
+        if (!stats.summary().isEmpty()) {
+            overview.add(Box.createVerticalStrut(14));
+            JPanel metrics = section(new GridLayout(0, 3, 12, 10), 0);
+            for (AssignmentStats.Metric metric : stats.summary()) {
+                var field = section(new BorderLayout(0, 2), 0);
+                field.add(label(metric.label(), 12, Font.PLAIN, MUTED), BorderLayout.NORTH);
+                field.add(label(metric.value(), 16, MEDIUM, INK), BorderLayout.CENTER);
+                metrics.add(field);
+            }
+            overview.add(metrics);
+        }
+        panel.add(overview, BorderLayout.NORTH);
+        if (chart != null) panel.add(chart, BorderLayout.CENTER);
+        return panel;
+    }
+
+    private static JEditorPane tableReader(PostBody body) {
+        var html = new HTMLEditorKit();
+        var styles = new StyleSheet();
+        styles.addStyleSheet(html.getStyleSheet());
+        styles.addRule("body { color: #151D2C; } p { margin: 0; } th { background-color: #E8F1FF; text-align: left; }");
+        html.setStyleSheet(styles);
+        var text = new JEditorPane();
+        text.setEditorKit(html);
+        text.putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true);
+        text.setFont(type(15, Font.PLAIN));
+        text.setText(body.html());
+        return text;
+    }
+
+    private static JTextPane textReader(String value, Color ink) {
         JTextPane text = new JTextPane();
-        text.setEditable(false);
-        text.setBackground(SURFACE);
         text.setForeground(ink);
-        text.setBorder(new EmptyBorder(12, 14, 12, 14));
-        text.setFont(type(14, Font.PLAIN));
-        text.setText(value.replace('\u00a0', ' ').replaceAll("(?m)^[ \t]+$", "").replaceAll("\n{3,}", "\n\n"));
+        Font bodyFont = type(15, Font.PLAIN);
+        text.putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true);
+        text.setFont(bodyFont);
+        text.setText(value.replace('\u00a0', ' '));
         var paragraphs = new SimpleAttributeSet();
         StyleConstants.setLineSpacing(paragraphs, 0.27f);
         text.getStyledDocument().setParagraphAttributes(0, text.getDocument().getLength(), paragraphs, false);
-        text.setCaretPosition(0);
-        JScrollPane viewport = scroll(text);
-        viewport.setBorder(BorderFactory.createLineBorder(LINE));
-        viewport.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        viewport.setPreferredSize(new Dimension(580, value.length() > 330 ? 290 : 165));
-        return viewport;
+        return text;
     }
 
     static Content portalContent(Item item) {
@@ -137,14 +222,14 @@ final class ItemDetails {
             if (key.equals("지각제출") && value.startsWith("허용")) {
                 var lateDue = SchoolSync.lastDate(value);
                 if (lateDue != null) {
-                    fields.add(new Fact("지각 제출 마감", EntryForms.format(lateDue)));
+                    fields.add(new Fact("지각 제출 마감", formatDateTime(lateDue)));
                     continue;
                 }
             }
             fields.add(new Fact(key, value));
         }
         String body = String.join("\n", Arrays.copyOfRange(lines, row, lines.length))
-                .replaceFirst("(?:^|\\R)목록\\s*\\R\\s*댓글\\s*\\d+\\s*\\z", "").strip();
+                .replaceFirst("(?:^|\\R)목록\\s*\\R\\s*댓글\\s*\\d+\\s*\\z", "").stripTrailing();
         return new Content(body, List.copyOf(fields));
     }
 

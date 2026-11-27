@@ -3,12 +3,15 @@ package campuspet;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.awt.event.MouseWheelEvent;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.stream.Collectors;
 
 import static campuspet.AcademicData.*;
 import static campuspet.Theme.*;
@@ -22,13 +25,20 @@ final class CalendarPage extends JPanel {
     private final JPanel summary = section(new BorderLayout(), 0);
     private final JPanel dates = new JPanel(monthGrid(6));
     private final JPanel agenda = stack();
+    private final JButton addSchedule;
     private AcademicStore.Snapshot data;
     private LocalDate selected = today();
     private YearMonth month = YearMonth.from(selected);
+    private long lastWheel;
+    private double wheelDistance;
+    private boolean changedMonth;
+    private static final List<Color> COURSE_COLORS = List.of(BLUE, GREEN, GOLD,
+            Color.decode("#7045A3"), Color.decode("#A74658"), Color.decode("#007A85"));
 
     CalendarPage(Dashboard dashboard) {
         super(new BorderLayout(0, GUTTER));
         this.dashboard = dashboard;
+        addSchedule = button("일정 추가", null, ButtonVariant.SECONDARY, () -> editSchedule(null));
         setOpaque(false);
         dates.setOpaque(false);
         dates.setBorder(BorderFactory.createMatteBorder(1, 1, 0, 1, LINE));
@@ -36,9 +46,11 @@ final class CalendarPage extends JPanel {
 
         JPanel columns = surface(new BorderLayout(), 1);
         JPanel calendar = section(new BorderLayout(0, 8), INSET);
+        calendar.addMouseWheelListener(this::moveByWheel);
         JButton previous = iconButton(Glyph.LEFT, "이전 달", () -> navigate(-1));
         JButton next = iconButton(Glyph.RIGHT, "다음 달", () -> navigate(1));
-        calendar.add(bar(title, row(6, previous, button("오늘", () -> select(today())), next)), BorderLayout.NORTH);
+        calendar.add(bar(title, row(6, previous, button("오늘", null, ButtonVariant.OUTLINE, () -> select(today())), next)),
+                BorderLayout.NORTH);
 
         JPanel grid = new JPanel(new BorderLayout());
         grid.setOpaque(false);
@@ -47,38 +59,54 @@ final class CalendarPage extends JPanel {
         weekdays.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(1, 1, 0, 1, LINE),
                 new EmptyBorder(6, 0, 6, 0)));
         for (String text : List.of("월", "화", "수", "목", "금", "토", "일")) {
-            JLabel week = label(text, 12, Font.BOLD, MUTED);
+            JLabel week = label(text, 12, MEDIUM, MUTED);
             week.setHorizontalAlignment(SwingConstants.CENTER);
             weekdays.add(week);
         }
         grid.add(weekdays, BorderLayout.NORTH);
         grid.add(dates, BorderLayout.CENTER);
         calendar.add(grid, BorderLayout.CENTER);
-        calendar.add(row(16, statusLabel("과제", BLUE), statusLabel("시험", GOLD)), BorderLayout.SOUTH);
         columns.add(calendar, BorderLayout.CENTER);
 
         JPanel pane = section(new BorderLayout(0, 12), 0);
         pane.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, LINE),
                 new EmptyBorder(INSET, INSET, INSET, INSET)));
         pane.setPreferredSize(new Dimension(278, 0));
-        pane.add(bar(label("일정", 15, Font.BOLD, INK),
-                button("추가", Glyph.ADD, () -> dashboard.editItem(null, Kind.ASSIGNMENT))), BorderLayout.NORTH);
+        pane.add(bar(label("일정", 15, MEDIUM, INK), addSchedule), BorderLayout.NORTH);
         pane.add(scroll(agenda), BorderLayout.CENTER);
         columns.add(pane, BorderLayout.EAST);
         add(columns, BorderLayout.CENTER);
-        render();
     }
 
     void setData(AcademicStore.Snapshot snapshot) {
         data = snapshot;
+        addSchedule.setEnabled(data != null && !data.courses().isEmpty());
         render();
     }
 
-    LocalDate selectedDay() { return selected; }
+    void editSchedule(Item current) {
+        if (data == null || data.courses().isEmpty()) return;
+        Item item = EntryForms.schedule(dashboard, data.courses(), selected, current);
+        if (item != null) dashboard.saveSchedule(item, () -> select(item.due().toLocalDate()));
+    }
 
     private void navigate(int amount) {
         YearMonth next = month.plusMonths(amount);
         select(next.atDay(Math.min(selected.getDayOfMonth(), next.lengthOfMonth())));
+    }
+
+    private void moveByWheel(MouseWheelEvent event) {
+        if (event.getWhen() - lastWheel > 160) {
+            wheelDistance = 0;
+            changedMonth = false;
+        }
+        lastWheel = event.getWhen();
+        wheelDistance += event.getPreciseWheelRotation();
+        if (!changedMonth && Math.abs(wheelDistance) >= 1) {
+            changedMonth = true;
+            navigate(wheelDistance > 0 ? 1 : -1);
+        }
+        event.consume();
     }
 
     private void select(LocalDate day) {
@@ -90,33 +118,39 @@ final class CalendarPage extends JPanel {
     private void render() {
         title.setText(month.format(MONTH));
         List<Item> records = data == null ? List.of() : data.items();
-        List<Item> monthItems = records.stream().filter(item -> item.due() != null
-                && YearMonth.from(item.due()).equals(month)).toList();
+        List<Item> scheduled = schedule(records);
+        var byDate = scheduled.stream().collect(Collectors.groupingBy(Item::calendarDay));
+        List<Item> monthItems = scheduled.stream().filter(item -> YearMonth.from(item.calendarDay()).equals(month)).toList();
+        String videoCount = dashboard.hasLoadedVideos() || records.stream().anyMatch(item -> item.kind() == Kind.VIDEO)
+                ? records.stream().filter(item -> item.kind() == Kind.VIDEO && item.needsAction()).count() + "개" : "미조회";
         summary.removeAll();
         summary.add(metricStrip(metric("이달 과제", count(monthItems, Kind.ASSIGNMENT) + "건", INK),
-                metric("이달 시험", count(monthItems, Kind.EXAM) + "건", INK),
-                metric("남은 온라인 강의", count(records.stream().filter(Item::needsAction).toList(), Kind.VIDEO) + "개", INK)));
+                metric("이달 시험", monthItems.stream().filter(item -> item.kind() == Kind.EXAM || item.noticeExam() != null).count() + "건", INK),
+                metric("남은 온라인 강의", videoCount, INK)));
         dates.removeAll();
-        LocalDate start = month.atDay(1);
-        start = start.minusDays(start.getDayOfWeek().getValue() - 1L);
-        for (int index = 0; index < 42; index++) {
+        LocalDate first = month.atDay(1);
+        int offset = first.getDayOfWeek().getValue() - 1;
+        LocalDate start = first.minusDays(offset);
+        int weeks = (offset + month.lengthOfMonth() + 6) / 7;
+        ((GridLayout) dates.getLayout()).setRows(weeks);
+        for (int index = 0; index < weeks * 7; index++) {
             LocalDate day = start.plusDays(index);
-            List<Item> items = itemsAt(day);
+            List<Item> items = byDate.getOrDefault(day, List.of());
             dates.add(dayCell(day, items));
         }
 
         agenda.removeAll();
-        agenda.add(label(selected.format(DAY) + " " + weekday(selected) + "요일", 14, Font.BOLD, BLUE));
-        List<Item> items = itemsAt(selected);
+        agenda.add(label(selected.format(DAY) + " " + weekday(selected) + "요일", 14, MEDIUM, BLUE));
+        List<Item> items = byDate.getOrDefault(selected, List.of());
         agenda.add(Box.createVerticalStrut(8));
         if (items.isEmpty()) {
             agenda.add(label("과제나 시험이 없습니다", 12, Font.PLAIN, MUTED));
-            List<Item> next = records.stream().filter(CalendarPage::scheduled)
-                    .filter(item -> item.due().toLocalDate().isAfter(selected))
-                    .sorted(Comparator.comparing(Item::due)).limit(2).toList();
+            List<Item> next = scheduled.stream()
+                    .filter(item -> item.calendarDay().isAfter(selected))
+                    .limit(2).toList();
             if (!next.isEmpty()) {
                 agenda.add(Box.createVerticalStrut(20));
-                agenda.add(label("다음 일정", 13, Font.BOLD, INK));
+                agenda.add(label("다음 일정", 13, MEDIUM, INK));
                 for (Item item : next) agenda.add(activityCard(item));
             }
         }
@@ -128,17 +162,36 @@ final class CalendarPage extends JPanel {
     }
 
     private static long count(List<Item> items, Kind kind) {
-        return items.stream().filter(item -> item.kind() == kind).count();
+        return items.stream().filter(item -> (item.noticeExam() != null ? Kind.EXAM : item.kind()) == kind).count();
     }
 
-    private List<Item> itemsAt(LocalDate day) {
-        if (data == null) return List.of();
-        return data.items().stream().filter(CalendarPage::scheduled)
-                .filter(item -> item.due().toLocalDate().equals(day)).toList();
+    static List<Item> schedule(List<Item> records) {
+        // Both boards sometimes announce the same sitting. Merge only when course, type and start time agree.
+        var official = new HashSet<ExamSlot>();
+        for (Item item : records) {
+            if (item.kind() == Kind.EXAM && item.exam() != null && item.exam().startsAt() != null) {
+                var start = item.exam().startsAt();
+                official.add(new ExamSlot(item.courseId(), examName(item.title()), start.toLocalDate(), start.format(TIME)));
+            }
+        }
+        return records.stream().filter(item -> item.calendarDay() != null)
+                .filter(item -> item.noticeExam() == null || !official.contains(new ExamSlot(item.courseId(),
+                        examName(item.title()), item.noticeExam().day(), item.noticeExam().time())))
+                .sorted(Comparator.comparing(Item::calendarDay).thenComparing(CalendarPage::timeLabel)
+                        .thenComparing(Item::title)).toList();
     }
 
-    private static boolean scheduled(Item item) {
-        return item.due() != null && (item.kind() == Kind.ASSIGNMENT || item.kind() == Kind.EXAM);
+    private record ExamSlot(String course, String name, LocalDate day, String time) {}
+
+    private static String examName(String title) {
+        String name = title.replace(" ", "");
+        if (name.contains("기말고사") || name.contains("기말시험")) return "기말고사";
+        if (name.contains("중간고사") || name.contains("중간시험")) return "중간고사";
+        return name;
+    }
+
+    private static String timeLabel(Item item) {
+        return item.noticeExam() != null ? item.noticeExam().time() : item.due().format(TIME);
     }
 
     private static GridLayout monthGrid(int rows) {
@@ -147,13 +200,24 @@ final class CalendarPage extends JPanel {
                 Insets inside = panel.getInsets();
                 int width = panel.getWidth() - inside.left - inside.right;
                 int height = panel.getHeight() - inside.top - inside.bottom;
+                int rowCount = getRows();
+                int[] preferred = new int[rowCount];
+                for (int i = 0; i < panel.getComponentCount(); i++) {
+                    preferred[i / 7] = Math.max(preferred[i / 7], panel.getComponent(i).getPreferredSize().height);
+                }
+                int required = java.util.Arrays.stream(preferred).sum();
+                int y = 0;
+                int used = 0;
                 for (int i = 0; i < panel.getComponentCount(); i++) {
                     int row = i / 7;
                     int column = i % 7;
                     int x = width * column / 7;
-                    int y = height * row / rows;
+                    if (column == 0) used += preferred[row];
+                    int bottom = required == 0 ? height * (row + 1) / rowCount
+                            : required <= height ? used + (height - required) * (row + 1) / rowCount : height * used / required;
                     panel.getComponent(i).setBounds(inside.left + x, inside.top + y,
-                            width * (column + 1) / 7 - x, height * (row + 1) / rows - y);
+                            width * (column + 1) / 7 - x, bottom - y);
+                    if (column == 6) y = bottom;
                 }
             }
         };
@@ -162,29 +226,44 @@ final class CalendarPage extends JPanel {
     private JButton dayCell(LocalDate day, List<Item> items) {
         boolean inMonth = YearMonth.from(day).equals(month);
         boolean active = day.equals(selected);
+        boolean todayCell = day.equals(today());
         JButton button = button("", () -> select(day));
         button.setLayout(new BorderLayout());
+        button.setPreferredSize(new Dimension(75, Math.max(42, 25 + items.size() * 16)));
         button.setBackground(active ? PALE_BLUE : inMonth ? SURFACE : CANVAS);
         int separator = day.getDayOfWeek() == DayOfWeek.SUNDAY ? 0 : 1;
         button.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(0, 0, 1, separator, LINE), new EmptyBorder(4, 8, 4, 8)));
-        Color ink = active || day.equals(today()) ? BLUE : inMonth ? INK : MUTED;
+                BorderFactory.createMatteBorder(0, 0, 1, separator, LINE),
+                BorderFactory.createCompoundBorder(
+                        todayCell ? BorderFactory.createLineBorder(BLUE) : new EmptyBorder(1, 1, 1, 1),
+                        new EmptyBorder(3, 7, 3, 7))));
+        Color ink = active || todayCell ? BLUE : inMonth ? INK : MUTED;
         button.add(label(Integer.toString(day.getDayOfMonth()), 12,
-                active || day.equals(today()) ? Font.BOLD : Font.PLAIN, ink), BorderLayout.NORTH);
+                todayCell ? Font.BOLD : active ? MEDIUM : Font.PLAIN, ink), BorderLayout.NORTH);
         if (!items.isEmpty()) {
-            long exams = items.stream().filter(item -> item.kind() == Kind.EXAM).count();
-            int assignments = items.size() - (int) exams;
-            String text = assignments > 0 ? "과제 " + assignments : "";
-            if (exams > 0) text += (text.isEmpty() ? "" : " · ") + "시험 " + exams;
-            JLabel event = label(items.size() == 1 ? items.get(0).title() : text, 11, Font.PLAIN, exams > 0 ? GOLD : BLUE);
-            event.putClientProperty("html.disable", true);
-            event.setBorder(BorderFactory.createCompoundBorder(
-                    BorderFactory.createMatteBorder(0, 2, 0, 0, event.getForeground()), new EmptyBorder(0, 4, 0, 0)));
-            button.add(event, BorderLayout.SOUTH);
-            button.setToolTipText(text + " · " + String.join(", ", items.stream().map(Item::title).toList()));
+            JPanel lines = section(new GridLayout(0, 1, 0, 1), 0);
+            StringBuilder tooltip = new StringBuilder("<html>");
+            for (Item item : items) {
+                String course = data.courseName(item.courseId()).replaceFirst("\\s+\\(\\d+\\)$", "");
+                Color color = COURSE_COLORS.get(Math.floorMod(item.courseId().hashCode(), COURSE_COLORS.size()));
+                JLabel event = label(item.title(), 11, Font.PLAIN, INK);
+                event.putClientProperty("html.disable", true);
+                event.setBorder(BorderFactory.createCompoundBorder(
+                        BorderFactory.createMatteBorder(0, 2, 0, 0, color), new EmptyBorder(0, 4, 0, 0)));
+                lines.add(event);
+                tooltip.append(escape(course + " · " + item.kind() + " · " + item.title())).append("<br>");
+            }
+            JPanel clipped = section(new BorderLayout(), 0);
+            clipped.add(lines, BorderLayout.NORTH);
+            button.add(clipped, BorderLayout.CENTER);
+            button.setToolTipText(tooltip.append("</html>").toString());
         }
-        button.getAccessibleContext().setAccessibleName(day + " 일정 " + items.size() + "건");
+        button.getAccessibleContext().setAccessibleName((todayCell ? "오늘 " : "") + day + " 일정 " + items.size() + "건");
         return button;
+    }
+
+    private static String escape(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     private JPanel activityCard(Item item) {
@@ -193,16 +272,18 @@ final class CalendarPage extends JPanel {
         card.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 0, 1, 0, LINE), new EmptyBorder(8, 0, 8, 0)));
         JPanel text = section(new GridLayout(3, 1, 0, 2), 0);
-        text.add(label(item.due().format(DAY) + " " + item.due().format(TIME), 11, Font.PLAIN, MUTED));
-        JLabel title = label(item.title(), 13, Font.BOLD, INK);
+        text.add(label((item.calendarDay().format(DAY) + " " + timeLabel(item)).stripTrailing(), 11, Font.PLAIN, MUTED));
+        JLabel title = label(item.title(), 13, MEDIUM, INK);
         title.putClientProperty("html.disable", true);
         title.setToolTipText(item.title());
         text.add(title);
         text.add(label(data.courseName(item.courseId()), 11, Font.PLAIN, MUTED));
         card.add(text, BorderLayout.NORTH);
 
-        JLabel state = statusLabel(item.kind() == Kind.EXAM ? "시험" : item.displayState().label,
-                item.kind() == Kind.EXAM ? GOLD : item.displayState() == State.SUBMITTED ? GREEN : MUTED);
+        String stateText = item.noticeExam() != null ? "시험 공지" : item.isPersonalSchedule() ? "직접 추가 · " + item.kind().label
+                : item.kind() == Kind.EXAM ? "시험" : item.displayState().label;
+        JLabel state = statusLabel(stateText,
+                item.kind() == Kind.EXAM || item.noticeExam() != null ? GOLD : item.displayState() == State.SUBMITTED ? GREEN : MUTED);
         card.add(bar(state, button("상세", Glyph.NORTH_EAST, () -> dashboard.showItem(item))), BorderLayout.SOUTH);
         card.setMaximumSize(new Dimension(Integer.MAX_VALUE, card.getPreferredSize().height));
         return card;
