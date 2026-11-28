@@ -22,6 +22,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.function.Predicate;
 import javax.swing.AbstractButton;
 import javax.swing.JButton;
@@ -31,6 +33,30 @@ import static campuspet.AcademicData.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AcademicAppTest {
+    @Test
+    void keepsCourseNamesAndSectionsOnOneLine() {
+        var course = new Course("java", "  자바 프로그래밍\n  \n\t\u00a0(02)  ", null, null, null, null, null, "");
+        assertEquals("자바 프로그래밍 (02)", course.name());
+        assertEquals(course.name(), SchoolSync.Request.attendance(course).courseName());
+    }
+
+    @Test
+    void capsCoursePickerWidthAndKeepsTheSelectedNameAvailable() throws Exception {
+        javax.swing.SwingUtilities.invokeAndWait(() -> {
+            Theme.setup();
+            String name = "객체 지향 설계 및 프로그래밍 실습 ".repeat(5).strip() + " (02)";
+            var course = new Course("java", name, null, null, null, null, null, "");
+            var picker = new javax.swing.JComboBox<>(new Object[]{"모든 과목", course});
+            Theme.coursePicker(picker, 146, 236);
+            assertEquals(236, picker.getPreferredSize().width);
+            assertEquals(146, picker.getMinimumSize().width);
+            picker.setSelectedItem(course);
+            assertEquals(name, picker.getToolTipText());
+            picker.setSelectedIndex(0);
+            assertEquals("모든 과목", picker.getToolTipText());
+        });
+    }
+
     @Test
     void calendarUsesTheExamDateInAnAnnouncement() {
         var posted = java.time.LocalDate.of(2026, 11, 24);
@@ -52,12 +78,53 @@ class AcademicAppTest {
         var scheduled = new Item(base.id(), base.courseId(), base.kind(), base.title(), null, base.state(), null, null,
                 "", "", now(), null, null, now(), null, new ExamNotice(java.time.LocalDate.of(2026, 12, 10), "17:50"));
         store.importSchool(new SchoolSync.Download(List.of(course), List.of(scheduled), List.of(), List.of(),
-                Map.of(), Map.of(), java.util.Set.of(), true), "owner");
+                Map.of(), Map.of(), java.util.Set.of(), true, false, java.util.Set.of()), "owner");
         store.importSchool(new SchoolSync.Download(List.of(course), List.of(base), List.of(), List.of(), Map.of(), Map.of()), "owner");
         assertEquals(scheduled.noticeExam(), CalendarPage.schedule(store.read().items()).get(0).noticeExam());
         store.importSchool(new SchoolSync.Download(List.of(course), List.of(base), List.of(), List.of(),
-                Map.of(), Map.of(), java.util.Set.of(), true), "owner");
+                Map.of(), Map.of(), java.util.Set.of(), true, false, java.util.Set.of()), "owner");
         assertTrue(CalendarPage.schedule(store.read().items()).isEmpty());
+    }
+
+    @Test
+    void reconcilesOnlyCompleteBoardsAndKeepsPersonalSchedulesAcrossEnrollmentChanges() throws Exception {
+        var store = new AcademicStore(temp.resolve("refresh.db"));
+        var java = new Course("java", "자바", null, null, null, null, null, "");
+        var math = new Course("math", "확통", null, null, null, null, null, "");
+        var notice = new Item("eclass-n", "java", Kind.NOTICE, "공지", null, State.UNKNOWN, null, null, "", "", now());
+        var exam = new Item("eclass-e", "java", Kind.EXAM, "시험", now(), State.UNKNOWN, null, null, "", "", now());
+        var other = new Item("eclass-m", "math", Kind.NOTICE, "다른 과목 공지", null, State.UNKNOWN, null, null, "", "", now());
+        var personal = new Item(UUID.randomUUID().toString(), "math", Kind.EXAM, "내 시험", now(),
+                State.UNKNOWN, null, null, "", "", now());
+        var own = new Item(UUID.randomUUID().toString(), "java", Kind.EXAM, "내 일정", now(),
+                State.UNKNOWN, null, null, "", "", now());
+        store.importSchool(new SchoolSync.Download(List.of(java, math), List.of(notice, exam, other), List.of(), List.of(),
+                Map.of(), Map.of()), "owner");
+        store.savePersonalSchedule(personal, "owner");
+        store.savePersonalSchedule(own, "owner");
+
+        var noticeBoard = new SchoolSync.Board("java", Kind.NOTICE);
+        var partial = new SchoolSync.Download(List.of(java), List.of(), List.of(), List.of("시험 조회 실패"),
+                Map.of(), Map.of(), Set.of(), false, false, Set.of(noticeBoard));
+        store.importSchool(partial, "owner");
+        assertEquals(Set.of(exam, other, personal, own), Set.copyOf(store.read().items()));
+        assertEquals(2, store.read().courses().size());
+
+        var roster = new SchoolSync.Download(List.of(java), List.of(), List.of(), List.of(), Map.of(), Map.of(),
+                Set.of(), false, true, Set.of(new SchoolSync.Board("java", Kind.EXAM)));
+        store.importSchool(roster, "owner");
+        store.importSchool(roster, "owner");
+        var current = store.read();
+        assertEquals(List.of(java), current.courses());
+        assertEquals(Set.of(personal, own), Set.copyOf(current.items()));
+        assertEquals("확통", current.courseName(personal.courseId()));
+        store.importSchool(new SchoolSync.Download(List.of(math), List.of(), List.of(), List.of(), Map.of(), Map.of()), "owner");
+        assertEquals(List.of(java), store.read().courses(), "과목 하나의 출결 조회는 수강 목록을 바꾸지 않는다");
+
+        store.importSchool(new SchoolSync.Download(List.of(java, math), List.of(), List.of(), List.of(),
+                Map.of(), Map.of(), Set.of(), false, true, Set.of()), "owner");
+        assertEquals(Set.of(other, personal, own), Set.copyOf(store.read().items()));
+        assertEquals(2, store.read().courses().size());
     }
 
     @Test
@@ -122,6 +189,78 @@ class AcademicAppTest {
 
     @Test
     @EnabledOnOs(OS.WINDOWS)
+    void calendarBoardShortcutRespectsCoursePaginationAndSchoolLimits() {
+        try (var browser = new campuspet.school.SchoolBrowser(null)) {
+            var page = browser.page;
+            String origin = "https://example.invalid";
+            String form = "ky=course-a&ud=student&start=&display=1&SCH_VALUE=";
+            String emptyTable = "<table class='bbslist'><tbody><tr><td>자료가 없습니다</td></tr></tbody></table>";
+            var noticeRequests = new java.util.concurrent.atomic.AtomicInteger();
+            page.route(origin + "/**", route -> {
+                String path = java.net.URI.create(route.request().url()).getPath();
+                var response = new com.microsoft.playwright.Route.FulfillOptions().setContentType("text/html; charset=utf-8");
+                if (path.endsWith("/notice_list.acl")) {
+                    assertEquals("POST", route.request().method());
+                    assertEquals(form, route.request().postData());
+                    if (noticeRequests.incrementAndGet() == 1) {
+                        response.setBody(emptyTable + "<a onclick='listPage(2)'>2</a>");
+                    } else response.setStatus(429);
+                } else if (path.endsWith("/test_list_form.acl")) {
+                    response.setBody("<main id='contents'>" + emptyTable + "</main>");
+                } else response.setBody("<a id='menu_notice' href='/ilos/st/course/notice_list_form.acl'>공지</a>"
+                        + "<a id='menu_test' href='/ilos/st/course/test_list_form.acl'>시험</a>");
+                route.fulfill(response);
+            });
+            page.navigate(origin + "/course");
+            assertTrue(SchoolSync.calendarBoards(page, "course-b", form).isEmpty());
+            assertEquals(0, noticeRequests.get());
+            var boards = SchoolSync.calendarBoards(page, "course-a", form);
+            assertEquals(java.util.Set.of(Kind.EXAM), boards.keySet());
+            assertTrue(boards.get(Kind.EXAM).isEmpty());
+            assertThrows(campuspet.school.SchoolBrowser.RequestLimited.class,
+                    () -> SchoolSync.calendarBoards(page, "course-a", form));
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void recognizesAnEmptyEnrollmentListAndRejectsUnrecognizedCourseRows() {
+        try (var browser = new campuspet.school.SchoolBrowser(null)) {
+            var page = browser.page;
+            String roster = "<main id='contentsIndex'><div class='m-box2'><div class='title-01'><strong>수강과목</strong></div><ol>%s</ol></div></main>";
+            String course = "<li><em class='sub_open' onclick=\"eclassRoom('A1')\">자바</em></li>";
+            page.setContent(roster.formatted("<li>조회할 자료가 없습니다.</li>"));
+            assertTrue(SchoolSync.courseEntries(page).isEmpty());
+            page.setContent(roster.formatted(course + "<li></li>"));
+            assertEquals(1, SchoolSync.courseEntries(page).size());
+            page.setContent(roster.formatted(course + "<li>형식이 변경된 과목</li>"));
+            assertThrows(IllegalStateException.class, () -> SchoolSync.courseEntries(page));
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void distinguishesAnUnstyledPostTitleFromAnIncompleteBoard() {
+        try (var browser = new campuspet.school.SchoolBrowser(null)) {
+            var page = browser.page;
+            var body = new java.util.concurrent.atomic.AtomicReference<>("""
+                    <main id="contents"><table class="bbslist"><tbody><tr><td><a class="site-link">
+                    <div>기말시험 안내</div><div class="subjt_bottom">작성자와 조회수</div>
+                    </a></td></tr></tbody></table></main>
+                    """);
+            page.route("https://example.invalid/**", route -> route.fulfill(new com.microsoft.playwright.Route.FulfillOptions()
+                    .setContentType("text/html; charset=utf-8").setBody(route.request().url().endsWith("/home")
+                            ? "<a id='menu_test' href='/ilos/st/course/test_list_form.acl'>시험</a>" : body.get())));
+            page.navigate("https://example.invalid/home");
+            String form = "ky=course&ud=current&SCH_VALUE=&start=1&display=1";
+            assertEquals(1, SchoolSync.calendarBoards(page, "course", form).get(Kind.EXAM).size());
+            body.set("<main id='contents'><table class='bbslist'><tr><td>제목 없음</td><td>정보</td></tr></table></main>");
+            assertFalse(SchoolSync.calendarBoards(page, "course", form).containsKey(Kind.EXAM));
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
     void keepsEditorLineBreaksAndIndentation() {
         try (var browser = new campuspet.school.SchoolBrowser(null)) {
             var page = browser.page;
@@ -134,7 +273,7 @@ class AcademicAppTest {
                     """)));
             page.navigate("https://example.invalid/article");
             var item = new Item("school", "java", Kind.ASSIGNMENT, "과제", null, State.UNKNOWN, null, null, "", "", now());
-            var detail = SchoolSync.assignmentDetail(page, item);
+            var detail = SchoolPost.item(page, item);
             var blocks = detail.formattedBody().blocks();
             assertEquals("첫 줄\n\n목록 A\n목록 B\nclass C {\n  go();\n}", blocks.get(0).text().replace('\u00a0', ' '));
             assertEquals("열 1\n열 2", blocks.get(1).table().rows().get(0).get(0).text());
@@ -170,6 +309,35 @@ class AcademicAppTest {
         store.saveAttendanceRules(course.id(), cleared, "account");
         var afterClear = store.read();
         assertEquals(52, afterClear.courses().get(0).withAttendanceRules(afterClear.attendanceRules().get(course.id())).totalPeriods());
+    }
+
+    @Test
+    void isolatesSchoolRecordsByAccountAndReopensLegacyRecords() throws Exception {
+        Path file = temp.resolve("accounts.db");
+        var preferences = new AcademicStore(file);
+        String originalOwner = "a".repeat(64);
+        String otherOwner = "b".repeat(64);
+        var course = new Course("shared-course", "공통 과목", null, null, null, null, null, "");
+        var personal = new Item(java.util.UUID.randomUUID().toString(), course.id(), Kind.EXAM, "첫 계정의 시험", now(),
+                State.UNKNOWN, null, null, "직접 추가", "", now());
+        var notice = new Item("notice", course.id(), Kind.NOTICE, "두 번째 계정의 공지", null,
+                State.UNKNOWN, null, null, "", "https://eclass.tukorea.ac.kr/notice", now());
+        preferences.importSchool(new SchoolSync.Download(List.of(course), List.of(), List.of(), List.of(),
+                Map.of(), Map.of()), originalOwner);
+        preferences.savePersonalSchedule(personal, originalOwner);
+        preferences.setPetVisible(false);
+
+        var other = preferences.forSchoolOwner(otherOwner);
+        assertTrue(other.read().courses().isEmpty());
+        assertTrue(other.read().items().isEmpty());
+        other.importSchool(new SchoolSync.Download(List.of(course), List.of(notice), List.of(), List.of(),
+                Map.of(), Map.of()), otherOwner);
+        assertThrows(IllegalStateException.class, () -> other.savePersonalSchedule(personal, originalOwner));
+
+        var reopened = new AcademicStore(file);
+        assertEquals(List.of(personal.title()), reopened.forSchoolOwner(originalOwner).read().items().stream().map(Item::title).toList());
+        assertEquals(List.of(notice.title()), reopened.forSchoolOwner(otherOwner).read().items().stream().map(Item::title).toList());
+        assertFalse(reopened.readPet().visible());
     }
 
     @Test
@@ -210,7 +378,7 @@ class AcademicAppTest {
                 List.of(new AssignmentStats.Metric("평균", "69.3")),
                 List.of(new AssignmentStats.ScoreGroup("0", "1", "10%")));
         var item = new Item("eclass-report", course.id(), Kind.ASSIGNMENT, "과제", null, State.NOT_SUBMITTED,
-                null, null, "안내", "", now(), stats);
+                null, null, "안내", "", now(), stats, null, null);
         var latest = new SchoolSync.Download(List.of(course), List.of(item), List.of(), List.of(), Map.of(), Map.of());
         store.importSchool(latest, "account-key");
         Item saved = store.read().items().get(0);
@@ -238,11 +406,15 @@ class AcademicAppTest {
             chart.setSize(chart.getPreferredSize());
             var mouse = new java.awt.event.MouseEvent(chart, java.awt.event.MouseEvent.MOUSE_MOVED,
                     0, 0, chart.getWidth() / 2, 90, 0, false);
-            assertEquals("0점 · 1명 · 10%", chart.getToolTipText(mouse));
+            assertEquals("0점 · 1명 · 분포율 10%", chart.getToolTipText(mouse));
             var image = new BufferedImage(chart.getWidth(), chart.getHeight(), BufferedImage.TYPE_INT_RGB);
             var graphics = image.createGraphics();
             try { chart.paint(graphics); } finally { graphics.dispose(); }
             assertEquals(ScoreDistributionChart.BAR.getRGB(), image.getRGB(chart.getWidth() / 2, 90));
+            chart.dispatchEvent(mouse);
+            var hovering = image.createGraphics();
+            try { chart.paint(hovering); } finally { hovering.dispose(); }
+            assertEquals(Theme.BLUE.getRGB(), image.getRGB(chart.getWidth() / 2, 90));
         });
     }
 
@@ -368,7 +540,7 @@ class AcademicAppTest {
                         List.of(new PostBody.Cell("<img src='https://example.com/image.png'>", 1, 1, false),
                                 new PostBody.Cell("", 1, 1, false))))), new PostBody.Block("표 뒤 안내", null)));
         store.importSchool(list, "account-key");
-        store.saveSchoolDetail(post.withDetail("표 앞 안내와 결과", body), "account-key");
+        store.saveSchoolDetail(withDetail(post, "표 앞 안내와 결과", body), "account-key");
         store.importSchool(list, "account-key");
         Item saved = store.read().items().get(0);
         assertEquals(body, saved.formattedBody());
@@ -476,7 +648,7 @@ class AcademicAppTest {
                 null, null, "", "", posted, null, null, posted);
         var b = new Item("b", "course", Kind.NOTICE, "공지 나", null, State.UNKNOWN,
                 null, null, "", "", posted, null, null, posted);
-        assertEquals(List.of("a", "b"), Dashboard.visibleNotices(List.of(b, a.withDetail("가져온 본문")),
+        assertEquals(List.of("a", "b"), Dashboard.visibleNotices(List.of(b, withDetail(a, "가져온 본문", null)),
                 null, DeadlineScope.ALL, posted).stream().map(Item::id).toList());
     }
 
@@ -509,7 +681,7 @@ class AcademicAppTest {
         var course = new Course("course", "과목", null, null, null, null, null, "");
         var stats = new AssignmentStats("10", "", "", List.of(), List.of());
         var full = new Item("eclass-report", course.id(), Kind.ASSIGNMENT, "과제", due, State.SUBMITTED,
-                due.minusDays(3), null, "본문", "", due, stats);
+                due.minusDays(3), null, "본문", "", due, stats, null, null);
         store.importSchool(new SchoolSync.Download(List.of(course), List.of(), List.of(), List.of(), Map.of(), Map.of()), "account");
         store.saveSchoolDetail(full, "account");
         var summary = new Item(full.id(), course.id(), Kind.ASSIGNMENT, "수정된 과제", due.plusDays(1),
@@ -522,7 +694,7 @@ class AcademicAppTest {
         assertEquals(summary.due(), latest.due());
         assertEquals(State.NOT_SUBMITTED, latest.displayState());
         assertNull(latest.submittedAt());
-        store.saveSchoolDetail(summary.withDetail("새 본문"), "account");
+        store.saveSchoolDetail(withDetail(summary, "새 본문", null), "account");
         assertNull(store.latestItem(summary.id()).statistics());
     }
 
@@ -542,7 +714,7 @@ class AcademicAppTest {
         Item partTwo = new Item("eclass-content-two", course.id(), Kind.VIDEO, "파트 2", due, State.WATCHED,
                 null, 100, "", "", due);
         var download = new SchoolSync.Download(List.of(course), List.of(partOne, partTwo), List.of(), List.of(),
-                Map.of(), Map.of(), java.util.Set.of(legacy.id()));
+                Map.of(), Map.of(), java.util.Set.of(legacy.id()), false, false, java.util.Set.of());
         store.importSchool(download, "account");
         store.importSchool(download, "account");
         assertEquals(java.util.Set.of(partOne, partTwo, other), java.util.Set.copyOf(store.read().items()));
@@ -589,11 +761,11 @@ class AcademicAppTest {
                 null, null, "", "", now());
         var list = new SchoolSync.Download(List.of(course), List.of(summary), List.of(), List.of(), Map.of(), Map.of());
         store.importSchool(list, "account-key");
-        store.saveSchoolDetail(summary.withDetail("첫 본문"), "account-key");
+        store.saveSchoolDetail(withDetail(summary, "첫 본문", null), "account-key");
         store.importSchool(list, "account-key");
         assertEquals("첫 본문", store.read().items().get(0).detail());
 
-        store.saveSchoolDetail(summary.withDetail("수정된 본문"), "account-key");
+        store.saveSchoolDetail(withDetail(summary, "수정된 본문", null), "account-key");
         store.importSchool(list, "account-key");
         var saved = store.read();
         assertEquals("수정된 본문", saved.items().get(0).detail());
@@ -651,6 +823,11 @@ class AcademicAppTest {
         return new Item("due", "course", Kind.ASSIGNMENT, "일정", due, State.UNKNOWN, null, null, "", "", now());
     }
 
+    private static Item withDetail(Item item, String body, PostBody format) {
+        return new Item(item.id(), item.courseId(), item.kind(), item.title(), item.due(), item.state(), item.submittedAt(),
+                item.progress(), body, item.url(), item.updatedAt(), item.statistics(), format, item.postedAt(), item.exam(), item.noticeExam());
+    }
+
     @Test
     void preservesPngTransparencyAndRestoresPetSizeFromAnExistingDatabase() throws Exception {
         Path photo = temp.resolve("pet.png");
@@ -704,17 +881,20 @@ class AcademicAppTest {
 
     @Test
     @EnabledOnOs(OS.WINDOWS)
-    void savesAndRemovesLoginUsingWindowsAccountEncryption() throws Exception {
+    void restoresEncryptedSchoolSessionAndRemovesSavedLoginOnLogout() throws Exception {
         Path database = temp.resolve("test.db");
         var login = new SavedSchoolLogin(database);
-        assertFalse(login.exists());
-        login.save(new SavedSchoolLogin.Entry("student-test", "unused".toCharArray()));
-        login.save(new SavedSchoolLogin.Entry("student-test", "암호-test".toCharArray()));
-        var saved = new SavedSchoolLogin(database).load();
-        assertEquals("student-test", saved.account());
-        assertArrayEquals("암호-test".toCharArray(), saved.secret());
-        assertFalse(new String(Files.readAllBytes(temp.resolve("test.db.login")), StandardCharsets.UTF_16BE).contains("암호-test"));
-        login.forget();
-        assertFalse(login.exists());
+        var session = new SavedSchoolLogin.Session("a".repeat(64), "{\"cookies\":[{\"value\":\"test-cookie\"}]}");
+        Path legacyCredentials = temp.resolve("test.db.login");
+        assertFalse(login.hasSession());
+        login.saveSession(session);
+        assertFalse(Files.exists(legacyCredentials));
+        Files.writeString(legacyCredentials, "old credential file");
+        var restarted = new SavedSchoolLogin(database);
+        assertEquals(session, restarted.loadSession());
+        assertFalse(Files.readString(temp.resolve("test.db.session"), StandardCharsets.ISO_8859_1).contains("test-cookie"));
+        restarted.clear();
+        assertFalse(restarted.hasSession());
+        assertFalse(Files.exists(legacyCredentials));
     }
 }

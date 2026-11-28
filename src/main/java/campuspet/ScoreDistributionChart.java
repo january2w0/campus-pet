@@ -8,6 +8,7 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.List;
 
@@ -22,6 +23,7 @@ final class ScoreDistributionChart extends JPanel {
     private final List<Bucket> buckets;
     private final long countStep;
     private final long countLimit;
+    private int hoveredBucket = -1;
 
     private record Bucket(AssignmentStats.ScoreGroup group, int count, double percentage) {}
 
@@ -33,7 +35,13 @@ final class ScoreDistributionChart extends JPanel {
         countLimit = Math.max(1, (maximum + countStep - 1) / countStep) * countStep;
         setPreferredSize(new Dimension(Math.max(465, buckets.size() * 24 + LEFT + RIGHT), 218));
         setBackground(Theme.SURFACE);
-        setToolTipText("점수별 학생 분포");
+        MouseAdapter hover = new MouseAdapter() {
+            @Override public void mouseEntered(MouseEvent event) { hover(bucketAt(event)); }
+            @Override public void mouseMoved(MouseEvent event) { hover(bucketAt(event)); }
+            @Override public void mouseExited(MouseEvent event) { hover(-1); }
+        };
+        addMouseListener(hover);
+        addMouseMotionListener(hover);
         getAccessibleContext().setAccessibleName("점수별 학생 수와 분포율 그래프");
         getAccessibleContext().setAccessibleDescription(buckets.stream().map(bucket -> bucketLabel(bucket.group()))
                 .collect(java.util.stream.Collectors.joining(", ")));
@@ -50,16 +58,27 @@ final class ScoreDistributionChart extends JPanel {
     }
 
     @Override public String getToolTipText(MouseEvent mouse) {
+        int index = bucketAt(mouse);
+        return index < 0 ? null : bucketLabel(buckets.get(index).group());
+    }
+
+    private int bucketAt(MouseEvent mouse) {
         int width = getWidth() - LEFT - RIGHT;
         int x = mouse.getX() - LEFT;
         if (buckets.isEmpty() || x < 0 || x >= width || mouse.getY() < TOP || mouse.getY() > getHeight() - BOTTOM + 18) {
-            return null;
+            return -1;
         }
-        return bucketLabel(buckets.get(x * buckets.size() / width).group());
+        return x * buckets.size() / width;
+    }
+
+    private void hover(int index) {
+        if (hoveredBucket == index) return;
+        hoveredBucket = index;
+        repaint();
     }
 
     private static String bucketLabel(AssignmentStats.ScoreGroup group) {
-        return group.score() + "점 · " + group.students() + "명 · " + group.rate();
+        return group.score() + "점 · " + group.students() + "명 · 분포율 " + group.rate();
     }
 
     @Override protected void paintComponent(Graphics graphic) {
@@ -86,23 +105,45 @@ final class ScoreDistributionChart extends JPanel {
                 pen.drawString(rate + "%", LEFT + width + 6, floor - (int) Math.round(rate * height / 100.0) + 4);
             }
             int barWidth = Math.min(31, Math.max(3, (int) (0.64 * width / buckets.size())));
+            int labelWidth = buckets.stream().mapToInt(bucket -> pen.getFontMetrics().stringWidth(bucket.group().score()))
+                    .max().orElse(0) + 5;
+            int labelStep = Math.max(1, (labelWidth * buckets.size() + width - 1) / width);
             for (int index = 0; index < buckets.size(); index++) {
                 Bucket bucket = buckets.get(index);
                 int x = center(index, width);
                 int barHeight = (int) Math.round((double) bucket.count() * height / countLimit);
-                pen.setColor(BAR);
+                pen.setColor(index == hoveredBucket ? Theme.BLUE : BAR);
                 pen.fillRect(x - barWidth / 2, floor - barHeight, barWidth, barHeight);
-                pen.setColor(Theme.INK);
-                centered(pen, Integer.toString(bucket.count()), x, floor - barHeight - 4);
-                pen.setColor(Theme.MUTED);
-                centered(pen, bucket.group().score(), x, floor + 17);
+                if (index % labelStep == 0) {
+                    pen.setColor(Theme.INK);
+                    centered(pen, Integer.toString(bucket.count()), x, floor - barHeight - 4);
+                    pen.setColor(Theme.MUTED);
+                    centered(pen, bucket.group().score(), x, floor + 17);
+                }
             }
             drawRates(pen, width, floor, height);
             pen.setColor(Theme.MUTED);
             centered(pen, "점수", LEFT + width / 2, floor + 34);
+            if (hoveredBucket >= 0) paintTooltip(pen, width, floor, height);
         } finally {
             pen.dispose();
         }
+    }
+
+    private void paintTooltip(Graphics2D pen, int width, int floor, int height) {
+        Bucket bucket = buckets.get(hoveredBucket);
+        String text = bucketLabel(bucket.group());
+        var metrics = pen.getFontMetrics();
+        int boxWidth = metrics.stringWidth(text) + 16;
+        int boxHeight = metrics.getHeight() + 10;
+        int center = center(hoveredBucket, width);
+        int x = Math.max(2, Math.min(getWidth() - boxWidth - 2, center - boxWidth / 2));
+        int barTop = floor - (int) Math.round((double) bucket.count() * height / countLimit);
+        int y = Math.max(30, barTop - boxHeight - 7);
+        pen.setColor(Theme.NAVY);
+        pen.fillRoundRect(x, y, boxWidth, boxHeight, 10, 10);
+        pen.setColor(Color.WHITE);
+        pen.drawString(text, x + 8, y + 5 + metrics.getAscent());
     }
 
     private int center(int index, int width) {

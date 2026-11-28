@@ -17,6 +17,7 @@ import static campuspet.AcademicData.*;
 import static campuspet.Theme.*;
 
 final class EntryForms {
+    private static final int WIDTH = 490;
     private static final DateTimeFormatter DATE_TIME =
             DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT);
 
@@ -44,6 +45,7 @@ final class EntryForms {
             courses.stream().filter(entry -> entry.id().equals(current.courseId())).findFirst().ifPresent(course::setSelectedItem);
             kind.setSelectedItem(current.kind());
         }
+        coursePicker(course, 146, 300);
         JTextField name = field(current == null ? "" : current.title());
         JTextField date = field(current == null ? selected : current.due().toLocalDate());
         JTextField time = field(current == null ? "" : current.due().format(DateTimeFormatter.ofPattern("HH:mm")));
@@ -110,8 +112,10 @@ final class EntryForms {
     private static <T> T confirm(Component owner, String title, String hint, JPanel fields, JComponent initial,
                                  Supplier<T> validate) {
         JPanel content = section(new BorderLayout(0, 10), 0);
-        JLabel intro = label(hint, 13, Font.PLAIN, MUTED);
-        intro.putClientProperty("html.disable", true);
+        JTextArea intro = prose(hint, 0, 0);
+        intro.setFont(type(13, Font.PLAIN));
+        intro.setForeground(MUTED);
+        intro.setSize(WIDTH - 2 * AppDialog.PADDING - 12, Short.MAX_VALUE);
         content.add(intro, BorderLayout.NORTH);
         JScrollPane form = scroll(fields);
         form.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
@@ -119,7 +123,7 @@ final class EntryForms {
         JLabel error = label(" ", 13, Font.PLAIN, RED);
         content.add(error, BorderLayout.SOUTH);
         var result = new AtomicReference<T>();
-        var popup = new AppDialog(owner, title, 490, content);
+        var popup = new AppDialog(owner, title, WIDTH, content);
         JButton save = primary("저장", () -> {
             try {
                 result.set(validate.get());

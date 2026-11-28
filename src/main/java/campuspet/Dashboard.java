@@ -2,14 +2,13 @@ package campuspet;
 
 import campuspet.SchoolSync.Scope;
 import com.formdev.flatlaf.FlatClientProperties;
-import com.formdev.flatlaf.ui.FlatLineBorder;
+import com.formdev.flatlaf.util.ScaledImageIcon;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.time.format.DateTimeFormatter;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -18,13 +17,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 import static campuspet.AcademicData.*;
 import static campuspet.Theme.*;
 
 final class Dashboard extends JFrame {
-    private static final int MASTHEAD = 48;
+    private static final int MASTHEAD = 44;
     private static final int SIDEBAR_WIDTH = 200;
+    private static final Pattern VIDEO_TITLE = Pattern.compile("^(\\d+주차) · (.+)$", Pattern.DOTALL);
 
     private final CampusPet app;
     private final JLabel pageTitle = label("", 30, Font.BOLD, INK);
@@ -39,7 +40,7 @@ final class Dashboard extends JFrame {
     private AcademicStore.Snapshot data;
     private Scope page = Scope.CALENDAR;
     private DeadlineScope noticeScope = DeadlineScope.UPCOMING;
-    private String noticeCourseId;
+    private final Map<Kind, String> courseFilters = new EnumMap<>(Kind.class);
     private JScrollPane itemScroll;
     private List<Item> displayedItems;
     private boolean unfinishedVideos = true;
@@ -48,15 +49,15 @@ final class Dashboard extends JFrame {
     Dashboard(CampusPet app) {
         super("캠퍼스 펫");
         this.app = app;
+        Image face = COMPACT_LOGO.getImage();
+        setIconImages(List.of(face.getScaledInstance(16, 16, Image.SCALE_SMOOTH),
+                face.getScaledInstance(32, 32, Image.SCALE_SMOOTH),
+                face.getScaledInstance(COMPACT_LOGO_MAX, COMPACT_LOGO_MAX, Image.SCALE_SMOOTH),
+                APP_LOGO.getImage().getScaledInstance(128, 128, Image.SCALE_SMOOTH),
+                APP_LOGO.getImage().getScaledInstance(256, 256, Image.SCALE_SMOOTH)));
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
         addWindowListener(new WindowAdapter() {
-            @Override public void windowClosing(WindowEvent event) {
-                if (app.isPetVisible()) setVisible(false);
-                else app.exit();
-            }
-        });
-        addComponentListener(new java.awt.event.ComponentAdapter() {
-            @Override public void componentHidden(java.awt.event.ComponentEvent event) { app.schoolWindowHidden(); }
+            @Override public void windowClosing(WindowEvent event) { app.exit(); }
         });
         Rectangle bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
         setSize(Math.min(1140, bounds.width - 30), Math.min(740, bounds.height - 24));
@@ -64,8 +65,9 @@ final class Dashboard extends JFrame {
         setLocationRelativeTo(null);
         calendar = new CalendarPage(this);
         login = new LoginPage(app);
-        connect = iconButton(Glyph.ACCOUNT, "학교 계정", this::schoolMenu);
-        connect.setPreferredSize(new Dimension(32, 32));
+        connect = button("학교 계정", Glyph.ACCOUNT, ButtonVariant.GHOST, this::schoolMenu);
+        connect.putClientProperty("html.disable", true);
+        styleMenuButton(connect);
 
         JRootPane window = getRootPane();
         window.putClientProperty(FlatClientProperties.FULL_WINDOW_CONTENT, true);
@@ -89,29 +91,19 @@ final class Dashboard extends JFrame {
         root.add(screen, BorderLayout.CENTER);
         setContentPane(root);
         sync = new SyncStatus(getLayeredPane());
-        navigate(Scope.CALENDAR);
     }
 
     private JPanel masthead() {
-        JLabel mark = new JLabel(Glyph.CAMPUS, SwingConstants.CENTER);
-        mark.setForeground(Color.WHITE);
-        JPanel tile = surface(new BorderLayout(), 0);
-        tile.setBackground(BLUE);
-        tile.setBorder(new FlatLineBorder(new Insets(0, 0, 0, 0), BLUE, 1, 10));
-        tile.setPreferredSize(new Dimension(28, 28));
-        tile.add(mark);
+        JLabel mark = new JLabel(new ScaledImageIcon(COMPACT_LOGO, 28, 28));
         JLabel school = label("한국공학대학교", 13, Font.PLAIN, MUTED);
         school.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 1, 0, 0, LINE), new EmptyBorder(0, 12, 0, 0)));
-        JPanel brand = row(12, tile, label("캠퍼스 펫", 15, MEDIUM, INK), school);
+        JPanel brand = row(12, mark, label("캠퍼스 펫", 15, MEDIUM, INK), school);
         brand.putClientProperty(FlatClientProperties.COMPONENT_TITLE_BAR_CAPTION, true);
 
-        JLabel date = label(today().format(DateTimeFormatter.ofPattern("M월 d일")) + " " + weekday(today()) + "요일",
-                13, Font.PLAIN, MUTED);
         JPanel windowButtons = section(new BorderLayout(), 0);
         windowButtons.putClientProperty(FlatClientProperties.FULL_WINDOW_CONTENT_BUTTONS_PLACEHOLDER, "win horizontal");
-        JPanel actions = row(12, date, connect, windowButtons);
-        JPanel strip = bar(brand, actions);
+        JPanel strip = bar(brand, windowButtons);
         strip.setOpaque(true);
         strip.setBackground(SURFACE);
         strip.setPreferredSize(new Dimension(0, MASTHEAD));
@@ -150,17 +142,7 @@ final class Dashboard extends JFrame {
         }
         side.add(menu, BorderLayout.CENTER);
 
-        JPanel bottom = stack();
-        bottom.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(1, 0, 0, 0, LINE), new EmptyBorder(8, 0, 0, 0)));
-        JButton settings = button("펫 설정", Glyph.PET, this::petSettings);
-        styleMenuButton(settings);
-        bottom.add(settings);
-        bottom.add(Box.createVerticalStrut(4));
-        JButton exit = button("앱 종료", Glyph.EXIT, ButtonVariant.DESTRUCTIVE, app::exit);
-        styleMenuButton(exit);
-        bottom.add(exit);
-        side.add(bottom, BorderLayout.SOUTH);
+        side.add(connect, BorderLayout.SOUTH);
         return side;
     }
 
@@ -214,10 +196,14 @@ final class Dashboard extends JFrame {
 
     boolean hasLoadedVideos() { return app.loadedSchool(SchoolSync.Request.page(Scope.VIDEOS)); }
 
+    void setSchoolAccountName(String name) {
+        connect.setText(name.isBlank() ? "학교 계정" : name);
+    }
+
     void setSchoolBusy(boolean busy) {
         login.setBusy(busy);
         if (!busy) sync.clear();
-        String description = busy ? "학교 기록을 가져오는 중" : app.hasSchoolSession() ? "학교 계정 · 로그인됨" : "학교 계정 · 로그아웃됨";
+        String description = connect.getText() + " · " + (busy ? "기록을 가져오는 중" : app.hasSchoolSession() ? "로그인됨" : "로그아웃됨");
         connect.setToolTipText(description);
         connect.getAccessibleContext().setAccessibleName(description);
         connect.setForeground(app.hasSchoolSession() ? BLUE : MUTED);
@@ -228,14 +214,14 @@ final class Dashboard extends JFrame {
         screens.show(screen, "login");
         selectedCourse = null;
         selectPage(Scope.CALENDAR);
-        noticeCourseId = null;
+        courseFilters.clear();
+        setData(null);
+        setSchoolAccountName("");
         connect.setVisible(false);
         sync.clear();
-        updateSavedLogin();
+        login.clear();
         SwingUtilities.invokeLater(login::focusAccount);
     }
-
-    void updateSavedLogin() { login.setSavedLogin(app.hasSavedLogin()); }
 
     private void showWorkspace() {
         login.clear();
@@ -305,20 +291,19 @@ final class Dashboard extends JFrame {
 
         JComboBox<Course> selection = new JComboBox<>(courses.toArray(Course[]::new));
         selection.getAccessibleContext().setAccessibleName("과목 선택");
-        selection.setCursor(HAND);
         if (selectedCourse != null) courses.stream().filter(course -> course.id().equals(selectedCourse.id()))
                 .findFirst().ifPresent(selection::setSelectedItem);
         Course course = (Course) selection.getSelectedItem();
         selectedCourse = course;
+        coursePicker(selection, 148, 300);
         selection.addActionListener(ignored -> {
             selectedCourse = (Course) selection.getSelectedItem();
             render();
             app.loadSchoolView();
         });
 
-        selection.setPreferredSize(new Dimension(Math.min(268, Math.max(172, selection.getPreferredSize().width)), CONTROL));
         AttendanceRules rules = data.attendanceRules().get(course.id());
-        JButton settings = button("출결 계산 기준", () -> {
+        JButton settings = primary("출결 계산 기준", () -> {
             AttendanceRules updated = EntryForms.attendanceRules(this, course, rules);
             if (updated != null) app.saveAttendanceRules(course.id(), updated);
         });
@@ -330,10 +315,19 @@ final class Dashboard extends JFrame {
         SchoolSync.OnlineAttendance online = data.online().get(course.id());
         if (online != null) links.add(button("e-Class 출석", null, ButtonVariant.GHOST,
                 () -> app.openCoursePage(course.id(), SchoolSync.CoursePage.ONLINE_ATTENDANCE)));
-        links.add(button("전자출결 원본", Glyph.NORTH_EAST,
+        links.add(button("전자출결 원본",
                 () -> app.openCoursePage(course.id(), SchoolSync.CoursePage.ELECTRONIC_ATTENDANCE)));
+        links.setMaximumSize(links.getPreferredSize());
+        JPanel toolbar = section(new BorderLayout(), 0);
+        toolbar.setLayout(new BoxLayout(toolbar, BoxLayout.X_AXIS));
+        toolbar.add(selection);
+        toolbar.add(Box.createHorizontalStrut(8));
+        toolbar.add(settings);
+        toolbar.add(Box.createHorizontalStrut(GUTTER));
+        toolbar.add(Box.createHorizontalGlue());
+        toolbar.add(links);
         JPanel top = section(new BorderLayout(0, GUTTER), 0);
-        top.add(bar(row(8, selection, settings), links), BorderLayout.NORTH);
+        top.add(toolbar, BorderLayout.NORTH);
 
         Course calculation = course.withAttendanceRules(rules);
         AttendanceTotals official = data.electronic().get(course.id());
@@ -386,7 +380,6 @@ final class Dashboard extends JFrame {
         JPanel page = tableSurface();
         JPanel listArea = new JPanel(new BorderLayout());
         listArea.setOpaque(false);
-        JLabel count = label("", 13, Font.PLAIN, MUTED);
         var filters = new LinkedHashMap<JToggleButton, Runnable>();
         if (videos) {
             filters.put(toggle("남은 강의", null, unfinishedVideos), () -> unfinishedVideos = true);
@@ -403,9 +396,8 @@ final class Dashboard extends JFrame {
             group.add(choice);
             choices.add(choice);
         }
-        JPanel controls = row(12, count, choices);
-        JComboBox<Object> courseFilter = videos ? null : noticeCourseFilter();
-        JPanel toolbar = videos ? controls : bar(controls, courseFilter);
+        JComboBox<Object> courseFilter = courseFilter(kind);
+        JPanel toolbar = bar(choices, courseFilter);
         toolbar.setBorder(new EmptyBorder(10, TABLE_INSET, 10, TABLE_INSET));
         page.add(toolbar, BorderLayout.NORTH);
         page.add(listArea, BorderLayout.CENTER);
@@ -413,7 +405,6 @@ final class Dashboard extends JFrame {
             List<Item> candidates = itemCandidates(data, videos);
             List<Item> visible = filteredItems(candidates, videos);
             displayedItems = visible.isEmpty() ? null : visible;
-            count.setText(visible.size() + "건");
             filters.keySet().forEach(tab -> toggleStyle(tab, SURFACE, tab.isSelected()));
             listArea.removeAll();
             itemScroll = null;
@@ -438,8 +429,9 @@ final class Dashboard extends JFrame {
             select.run();
             list.run();
         }));
-        if (courseFilter != null) courseFilter.addActionListener(event -> {
-            noticeCourseId = courseFilter.getSelectedItem() instanceof Course course ? course.id() : null;
+        courseFilter.addActionListener(event -> {
+            if (courseFilter.getSelectedItem() instanceof Course course) courseFilters.put(kind, course.id());
+            else courseFilters.remove(kind);
             list.run();
         });
         list.run();
@@ -454,8 +446,10 @@ final class Dashboard extends JFrame {
     }
 
     private List<Item> filteredItems(List<Item> candidates, boolean videos) {
-        return videos ? candidates.stream().filter(item -> !unfinishedVideos || item.needsAction()).toList()
-                : visibleNotices(candidates, noticeCourseId, noticeScope, now());
+        if (!videos) return visibleNotices(candidates, courseFilters.get(Kind.NOTICE), noticeScope, now());
+        String courseId = courseFilters.get(Kind.VIDEO);
+        return candidates.stream().filter(item -> (courseId == null || courseId.equals(item.courseId()))
+                && (!unfinishedVideos || item.needsAction())).toList();
     }
 
     private static boolean sameRows(List<Item> displayed, List<Item> updated, boolean videos, boolean showPosted) {
@@ -466,24 +460,25 @@ final class Dashboard extends JFrame {
             if (!before.id().equals(after.id()) || !before.courseId().equals(after.courseId())
                     || !before.title().equals(after.title()) || before.kind() != after.kind()
                     || !Objects.equals(before.due(), after.due())
-                    || (videos && (before.state() != after.state() || !Objects.equals(before.progress(), after.progress())))
+                    || (videos && !Objects.equals(before.progress(), after.progress()))
                     || (!videos && showPosted && !Objects.equals(before.postedAt(), after.postedAt()))) return false;
         }
         return true;
     }
 
-    private JComboBox<Object> noticeCourseFilter() {
+    private JComboBox<Object> courseFilter(Kind kind) {
         var filter = new JComboBox<>();
         filter.addItem("모든 과목");
+        String courseId = courseFilters.get(kind);
         if (data != null) {
             for (Course course : data.courses()) {
                 filter.addItem(course);
-                if (course.id().equals(noticeCourseId)) filter.setSelectedItem(course);
+                if (course.id().equals(courseId)) filter.setSelectedItem(course);
             }
         }
-        filter.getAccessibleContext().setAccessibleName("공지 과목 필터");
-        filter.setCursor(HAND);
-        filter.setPreferredSize(new Dimension(Math.min(236, Math.max(146, filter.getPreferredSize().width)), CONTROL));
+        if (filter.getSelectedIndex() == 0) courseFilters.remove(kind);
+        filter.getAccessibleContext().setAccessibleName(kind.label + " 과목 필터");
+        coursePicker(filter, 146, 236);
         filter.setEnabled(filter.getItemCount() > 1);
         return filter;
     }
@@ -500,24 +495,37 @@ final class Dashboard extends JFrame {
 
     private DataTable itemTable(List<Item> items, boolean videos) {
         boolean showPosted = !videos && noticeScope == DeadlineScope.ALL;
-        String[] columns = videos ? new String[]{"차시", "과목", "학습 마감", "진도", "상태"}
+        String[] columns = videos ? new String[]{"주차", "영상 제목", "과목", "학습 마감", "진도"}
                 : showPosted ? new String[]{"제목", "과목", "종류", "게시 시간", "마감 일시"}
                 : new String[]{"제목", "과목", "종류", "마감 일시"};
         var rows = items.stream().map(item -> {
             String course = data.courseName(item.courseId());
             String due = formatDateTime(item.due());
-            if (videos) return new Object[]{item.title(), course, due, new DataTable.Progress(item.progress()), item.state()};
+            if (videos) {
+                var title = VIDEO_TITLE.matcher(item.title());
+                boolean hasWeek = title.matches();
+                return new Object[]{hasWeek ? title.group(1) : "—", hasWeek ? title.group(2) : item.title(),
+                        course, due, new DataTable.Progress(item.progress())};
+            }
             if (showPosted) return new Object[]{item.title(), course, item.kind(),
                     item.postedAt() == null ? "—" : formatDateTime(item.postedAt()), due};
             return new Object[]{item.title(), course, item.kind(), due};
         }).toList();
-        var table = new DataTable(columns, rows, index -> showItem(items.get(index)));
+        var table = new DataTable(columns, rows, videos ? 1 : 0, index -> showItem(items.get(index)));
         var positions = table.getColumnModel();
+        if (videos) {
+            fixedWidth(table, 0, 78);
+            positions.getColumn(1).setPreferredWidth(310);
+            positions.getColumn(2).setPreferredWidth(134);
+            fixedWidth(table, 3, 148);
+            fixedWidth(table, 4, 140);
+            return table;
+        }
         positions.getColumn(0).setPreferredWidth(310);
         positions.getColumn(1).setPreferredWidth(146);
-        fixedWidth(table, videos ? 2 : 3, 156);
-        fixedWidth(table, videos ? 3 : 2, videos ? 108 : 88);
-        if (videos || showPosted) fixedWidth(table, 4, videos ? 116 : 156);
+        fixedWidth(table, 2, 88);
+        fixedWidth(table, 3, 156);
+        if (showPosted) fixedWidth(table, 4, 156);
         return table;
     }
 
@@ -541,7 +549,7 @@ final class Dashboard extends JFrame {
         JButton close = popup.closeButton("닫기");
         JLabel status = label(loadDetail && hasSavedDetail ? loading : "", 13, Font.PLAIN, MUTED);
         if (item.isPersonalSchedule()) {
-            JButton edit = button("수정", () -> {
+            JButton edit = primary("수정", () -> {
                 popup.dispose();
                 calendar.editSchedule(item);
             });
@@ -550,7 +558,7 @@ final class Dashboard extends JFrame {
         } else if (item.url().isBlank()) {
             popup.actions(status, close);
         } else {
-            JButton source = button("원본 열기", Glyph.NORTH_EAST, ButtonVariant.OUTLINE, () -> {
+            JButton source = primary("원본 열기", () -> {
                 popup.dispose();
                 app.openOriginal(item);
             });
@@ -592,77 +600,76 @@ final class Dashboard extends JFrame {
     }
 
     void petSettings() {
-        var popup = new AppDialog(this, "펫 설정", 560, petSettingsContent());
-        JButton close = popup.closeButton("완료");
-        popup.actions(null, close);
-        popup.open();
-    }
-
-    private JPanel petSettingsContent() {
         JSlider size = new JSlider(PetWindow.MIN_SIZE, PetWindow.MAX_SIZE, app.petSize());
         size.getAccessibleContext().setAccessibleName("펫 크기");
         size.setOpaque(false);
         JLabel value = label(size.getValue() + " px", 13, MEDIUM, BLUE);
-        JComponent avatar = new JComponent() {
-            @Override
-            protected void paintComponent(Graphics graphics) {
-                Graphics2D pen = (Graphics2D) graphics.create();
+        JButton preview = button("", null, ButtonVariant.OUTLINE, null);
+        preview.setPreferredSize(new Dimension(120, 120));
+        preview.setMargin(new Insets(0, 0, 0, 0));
+        preview.setToolTipText("펫 사진 변경");
+        preview.getAccessibleContext().setAccessibleName("펫 사진 변경");
+        preview.setIcon(new Icon() {
+            @Override public int getIconWidth() { return 112; }
+            @Override public int getIconHeight() { return 112; }
+
+            @Override public void paintIcon(Component owner, Graphics graphics, int x, int y) {
+                Graphics2D pen = (Graphics2D) graphics.create(x, y, getIconWidth(), getIconHeight());
                 pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 pen.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                int pixels = Math.round(size.getValue() * 0.46f);
-                PetWindow.drawAvatar(pen, app.petPhoto(), (getWidth() - pixels) / 2, (getHeight() - pixels) / 2, pixels);
+                int pixels = 34 + Math.round(size.getValue() * 0.32f);
+                PetWindow.drawAvatar(pen, app.petPhoto(), (getIconWidth() - pixels) / 2, (getIconHeight() - pixels) / 2, pixels);
                 pen.dispose();
             }
-        };
-        JPanel preview = surface(new BorderLayout(), 12);
-        preview.setBackground(PALE_BLUE);
-        preview.setPreferredSize(new Dimension(156, 158));
-        preview.add(avatar, BorderLayout.CENTER);
-        JLabel caption = label("미리보기", 12, Font.PLAIN, MUTED);
-        caption.setHorizontalAlignment(SwingConstants.CENTER);
-        preview.add(caption, BorderLayout.SOUTH);
+        });
+        Runnable choosePhoto = () -> app.choosePhoto(preview, preview::repaint);
+        preview.addActionListener(event -> choosePhoto.run());
         size.addChangeListener(event -> {
             int pixels = size.getValue();
             value.setText(pixels + " px");
-            avatar.repaint();
+            preview.repaint();
             if (!size.getValueIsAdjusting()) app.resizePet(pixels);
         });
 
-        JButton visibility = button(app.isPetVisible() ? "펫 숨기기" : "펫 표시", null, ButtonVariant.SECONDARY, null);
+        JPanel photo = section(new BorderLayout(0, 8), 0);
+        JPanel previewRow = section(new FlowLayout(FlowLayout.CENTER, 0, 0), 0);
+        previewRow.add(preview);
+        JPanel photoActions = section(new FlowLayout(FlowLayout.CENTER, 8, 0), 0);
+        photoActions.add(button("사진 변경", choosePhoto));
+        photoActions.add(button("사진 초기화", null, ButtonVariant.GHOST, () -> app.resetPhoto(preview::repaint)));
+        photo.add(previewRow, BorderLayout.CENTER);
+        photo.add(photoActions, BorderLayout.SOUTH);
+        JPanel dimensions = section(new BorderLayout(0, 6), 0);
+        dimensions.add(bar(label("펫 크기", 14, MEDIUM, INK), value), BorderLayout.NORTH);
+        dimensions.add(size, BorderLayout.CENTER);
+        JPanel panel = section(new BorderLayout(0, GUTTER), 0);
+        panel.add(photo, BorderLayout.CENTER);
+        panel.add(dimensions, BorderLayout.SOUTH);
+
+        var popup = new AppDialog(this, "펫 설정", 380, panel);
+        JButton visibility = button(app.isPetVisible() ? "펫 숨기기" : "펫 표시", null);
         visibility.addActionListener(event -> {
             app.setPetVisible(!app.isPetVisible());
             visibility.setText(app.isPetVisible() ? "펫 숨기기" : "펫 표시");
         });
-        JPanel dimensions = section(new BorderLayout(0, 6), 0);
-        dimensions.add(bar(label("펫 크기", 14, MEDIUM, INK), value), BorderLayout.NORTH);
-        dimensions.add(size, BorderLayout.CENTER);
-        JPanel controls = section(new GridLayout(3, 1, 0, 9), 0);
-        controls.add(bar(label("바탕화면 표시", 14, MEDIUM, INK), visibility));
-        controls.add(dimensions);
-        controls.add(bar(label("펫 사진", 14, MEDIUM, INK), row(8,
-                button("초기화", null, ButtonVariant.GHOST, () -> app.resetPhoto(avatar::repaint)),
-                button("사진 선택", () -> app.choosePhoto(preview, avatar::repaint)))));
-        JPanel panel = section(new BorderLayout(GUTTER, 0), 0);
-        panel.add(preview, BorderLayout.WEST);
-        panel.add(controls, BorderLayout.CENTER);
-        return panel;
+        JPanel petActions = section(new BorderLayout(), 0);
+        petActions.add(visibility, BorderLayout.EAST);
+        popup.actions(petActions, primary("완료", popup::dispose));
+        popup.open();
     }
 
     private void schoolMenu() {
         if (!app.hasSchoolSession()) return;
         JPopupMenu menu = new JPopupMenu();
-        JMenuItem refresh = new JMenuItem("기록 새로고침", Glyph.REFRESH);
-        refresh.setCursor(HAND);
+        menu.add(menuItem("펫 설정", Glyph.PET, ButtonVariant.GHOST, this::petSettings));
+        JMenuItem refresh = menuItem("기록 새로고침", Glyph.REFRESH, ButtonVariant.GHOST, app::refreshSchool);
         refresh.setEnabled(!app.isSyncingSchool());
-        refresh.addActionListener(event -> app.refreshSchool());
         menu.add(refresh);
         menu.addSeparator();
-        JMenuItem logout = new JMenuItem("로그아웃", Glyph.EXIT);
-        logout.setCursor(HAND);
-        logout.setForeground(RED);
-        logout.addActionListener(event -> app.logoutSchool());
-        menu.add(logout);
-        menu.show(connect, connect.getWidth() - menu.getPreferredSize().width, connect.getHeight() + 4);
+        menu.add(menuItem("로그아웃", Glyph.EXIT, ButtonVariant.DESTRUCTIVE, app::logoutSchool));
+        Dimension preferred = menu.getPreferredSize();
+        menu.setPopupSize(Math.max(connect.getWidth(), preferred.width), preferred.height);
+        menu.show(connect, 0, -preferred.height - 4);
     }
 
     private static void fixedWidth(JTable table, int index, int width) {

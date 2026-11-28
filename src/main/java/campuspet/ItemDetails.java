@@ -3,6 +3,7 @@ package campuspet;
 import javax.swing.*;
 import javax.swing.text.SimpleAttributeSet;
 import javax.swing.text.StyleConstants;
+import javax.swing.text.View;
 import javax.swing.text.html.HTMLEditorKit;
 import javax.swing.text.html.StyleSheet;
 import java.awt.*;
@@ -16,7 +17,7 @@ import static campuspet.AcademicData.*;
 import static campuspet.Theme.*;
 
 final class ItemDetails {
-    static final int WIDTH = 980;
+    static final int WIDTH = 880;
     private static final int FACTS_WIDTH = 232;
     private static final int COLUMN_GAP = 20;
     private static final Set<String> PORTAL_FIELDS =
@@ -105,24 +106,27 @@ final class ItemDetails {
         body.add(editor);
         var feedback = stats == null || stats.feedback().isBlank() ? null : prose(stats.feedback(), 0, 0);
         var chart = stats == null || stats.distribution().isEmpty() ? null : new ScoreDistributionChart(stats.distribution());
+        JPanel assessment = stats == null ? null : statisticsPane(stats, feedback, chart);
         int columnWidth = WIDTH - 2 * AppDialog.PADDING - 12 - FACTS_WIDTH - COLUMN_GAP;
         JPanel column = new JPanel(new BorderLayout(0, GUTTER)) {
             @Override public Dimension getPreferredSize() {
                 int width = getParent() instanceof JViewport port && port.getWidth() > 0
                         ? port.getWidth() : columnWidth;
-                int bodyWidth = Math.max(120, width);
-                if (rich) bodyWidth = Math.max(bodyWidth, editor.getMinimumSize().width + 2 * INSET);
-                if (chart != null) bodyWidth = Math.max(bodyWidth, chart.getPreferredSize().width + 2 * INSET);
+                int minimumWidth = rich ? Math.max(120, editor.getMinimumSize().width + 2 * INSET) : 120;
+                if (assessment != null) minimumWidth = Math.max(minimumWidth, assessment.getMinimumSize().width);
+                int bodyWidth = Math.max(minimumWidth, width);
                 editor.getUI().getRootView(editor).setSize(bodyWidth - 2 * INSET, Short.MAX_VALUE);
                 if (feedback != null) feedback.getUI().getRootView(feedback).setSize(bodyWidth - 2 * INSET, Short.MAX_VALUE);
-                return new Dimension(bodyWidth, super.getPreferredSize().height);
+                // The viewport fills the available width and scrolls only when the minimum exceeds it.
+                return new Dimension(minimumWidth, super.getPreferredSize().height);
             }
         };
         column.setOpaque(false);
         column.add(body, BorderLayout.NORTH);
-        if (stats != null) column.add(statisticsPane(stats, feedback, chart), BorderLayout.CENTER);
+        if (assessment != null) column.add(assessment, BorderLayout.CENTER);
         JScrollPane reader = scroll(column);
-        reader.setPreferredSize(new Dimension(columnWidth, Math.max(280, Math.min(530, column.getPreferredSize().height))));
+        int readingHeight = Math.max(280, Math.min(530, column.getPreferredSize().height)) + 48;
+        reader.setPreferredSize(new Dimension(columnWidth, readingHeight));
 
         JPanel side = section(new BorderLayout(), 0);
         side.add(facts, BorderLayout.NORTH);
@@ -150,13 +154,14 @@ final class ItemDetails {
         }
         if (!stats.summary().isEmpty()) {
             overview.add(Box.createVerticalStrut(14));
-            JPanel metrics = section(new GridLayout(0, 3, 12, 10), 0);
-            for (AssignmentStats.Metric metric : stats.summary()) {
+            JPanel[] fields = stats.summary().stream().map(metric -> {
                 var field = section(new BorderLayout(0, 2), 0);
                 field.add(label(metric.label(), 12, Font.PLAIN, MUTED), BorderLayout.NORTH);
                 field.add(label(metric.value(), 16, MEDIUM, INK), BorderLayout.CENTER);
-                metrics.add(field);
-            }
+                return field;
+            }).toArray(JPanel[]::new);
+            JPanel metrics = metricStrip(fields);
+            metrics.setBackground(SIDEBAR);
             overview.add(metrics);
         }
         panel.add(overview, BorderLayout.NORTH);
@@ -168,14 +173,32 @@ final class ItemDetails {
         var html = new HTMLEditorKit();
         var styles = new StyleSheet();
         styles.addStyleSheet(html.getStyleSheet());
-        styles.addRule("body { color: #151D2C; } p { margin: 0; } th { background-color: #E8F1FF; text-align: left; }");
+        styles.addRule("body { color: #151D2C; } p { margin: 0; }");
+        styles.addRule("table { border-top: 1px solid #DCE4EF; border-left: 1px solid #DCE4EF; }");
+        styles.addRule("th, td { border-right: 1px solid #DCE4EF; border-bottom: 1px solid #DCE4EF; padding: 5px 7px; }");
+        styles.addRule("th { background-color: #E8F1FF; text-align: left; }");
+        styles.addRule(".compact-cell { white-space: nowrap; }");
         html.setStyleSheet(styles);
         var text = new JEditorPane();
         text.setEditorKit(html);
         text.putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true);
         text.setFont(type(15, Font.PLAIN));
-        text.setText(body.html());
+        text.setText(body.html(index -> false));
+        // Swing supports a fixed table width. Apply it only where the natural width is too small.
+        List<Float> widths = new ArrayList<>();
+        tableWidths(text.getUI().getRootView(text), widths);
+        if (widths.stream().anyMatch(width -> width < PostBody.MIN_TABLE_WIDTH)) {
+            text.setText(body.html(index -> index < widths.size() && widths.get(index) < PostBody.MIN_TABLE_WIDTH));
+        }
         return text;
+    }
+
+    private static void tableWidths(View view, List<Float> widths) {
+        if ("table".equals(view.getElement().getName())) {
+            widths.add(view.getPreferredSpan(View.X_AXIS));
+            return;
+        }
+        for (int index = 0; index < view.getViewCount(); index++) tableWidths(view.getView(index), widths);
     }
 
     private static JTextPane textReader(String value, Color ink) {

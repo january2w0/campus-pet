@@ -27,18 +27,18 @@ final class LiveSchoolCheck {
                     .digest(account.strip().getBytes(StandardCharsets.UTF_8)));
             Path db = arguments.length == 0 ? Path.of(System.getenv("LOCALAPPDATA"), "CampusPet", "campus.db")
                     : Path.of(arguments[0]);
-            var store = new AcademicStore(db);
-            store.verifyOwner(owner);
             long start = System.nanoTime();
+            AcademicStore store;
             try (var browser = new SchoolBrowser(null)) {
                 browser.signIn(account.strip(), password);
+                store = new AcademicStore(db).forSchoolOwner(owner);
                 System.out.printf("학교 인증 완료 %.1f초%n", (System.nanoTime() - start) / 1e9);
                 if (arguments.length >= 4 && arguments[1].equals("--assignment-examples")) {
                     var calendar = check(browser, SchoolSync.Request.page(SchoolSync.Scope.CALENDAR));
                     store.importSchool(calendar, owner);
                     for (String id : java.util.List.of(arguments[2], arguments[3])) {
                         var item = calendar.items().stream().filter(row -> row.url().contains("RT_SEQ=" + id)).findFirst().orElseThrow();
-                        store.saveSchoolDetail(SchoolSync.readAssignment(browser, item), owner);
+                        store.saveSchoolDetail(SchoolSync.readDetail(browser, item), owner);
                     }
                     checkAssignmentExamples(store.read().items(), arguments[2], arguments[3]);
                     if (arguments.length == 5) checkNotices(browser, store, owner, arguments[4]);
@@ -116,7 +116,7 @@ final class LiveSchoolCheck {
             long start = System.nanoTime();
             Item selected = tableNoticeId == null ? notices.items().get(0)
                     : notices.items().stream().filter(item -> item.url().contains("ARTL_NUM=" + tableNoticeId)).findFirst().orElseThrow();
-            Item notice = SchoolSync.readNotice(browser, selected);
+            Item notice = SchoolSync.readDetail(browser, selected);
             if (notice.detail().isBlank() || detailRequests.size() != 1) {
                 throw new AssertionError("선택한 공지 한 건의 본문만 가져와야 합니다.");
             }

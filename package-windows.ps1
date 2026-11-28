@@ -19,7 +19,7 @@ function Get-BuildDirectory([string] $Path, [string] $Parent) {
 function Assert-LauncherClosed {
     $open = Get-Process -Name CampusPet -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -eq $launcher }
-    if ($open) { throw '캠퍼스 펫 메뉴에서 앱 종료를 선택한 뒤 다시 빌드하세요.' }
+    if ($open) { throw '캠퍼스 펫을 종료한 뒤 다시 빌드하세요.' }
 }
 
 Assert-LauncherClosed
@@ -48,6 +48,7 @@ try {
     $arguments = @(
         '--type', 'app-image', '--name', 'CampusPet', '--app-version', $pom.project.version
         '--input', $inputFolder, '--dest', $imageFolder
+        '--icon', (Join-Path $project 'src/main/packaging/windows/CampusPet.ico')
         '--main-jar', 'campus-pet.jar', '--main-class', 'campuspet.CampusPet'
         '--add-modules', 'java.desktop,java.sql,java.logging,java.naming,java.management,java.net.http,jdk.crypto.ec,jdk.unsupported,jdk.zipfs'
         '--java-options', '-Xms24m'

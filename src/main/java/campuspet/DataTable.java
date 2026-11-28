@@ -20,17 +20,19 @@ final class DataTable extends JTable {
     private static final Border KEYBOARD_FOCUS = BorderFactory.createCompoundBorder(
             BorderFactory.createMatteBorder(0, 0, 1, 0, BLUE), new EmptyBorder(0, TABLE_INSET, 0, TABLE_INSET));
     private final Font titleFont = type(13, MEDIUM);
+    private final int titleColumn;
     private int hoverRow = -1;
     private int linkRow = -1;
 
     DataTable(String[] columns, List<Object[]> rows) {
-        this(columns, rows, null);
+        this(columns, rows, 0, null);
     }
 
-    DataTable(String[] columns, List<Object[]> rows, IntConsumer open) {
+    DataTable(String[] columns, List<Object[]> rows, int titleColumn, IntConsumer open) {
         super(new DefaultTableModel(rows.toArray(Object[][]::new), columns) {
             @Override public boolean isCellEditable(int row, int column) { return false; }
         });
+        this.titleColumn = titleColumn;
         setBackground(SURFACE);
         setForeground(INK);
         setFont(type(13, Font.PLAIN));
@@ -74,10 +76,10 @@ final class DataTable extends JTable {
                     return badgeCell;
                 }
                 setText(value == null ? "" : value.toString());
-                setFont(column == 0 ? titleFont : table.getFont());
-                setForeground(column == 0 ? row == linkRow ? BLUE : INK : MUTED);
+                setFont(column == titleColumn ? titleFont : table.getFont());
+                setForeground(column == titleColumn ? row == linkRow ? BLUE : INK : MUTED);
                 setBackground(background);
-                setBorder(column == 0 && focused && keyboardNavigation() ? KEYBOARD_FOCUS : CELL_PADDING);
+                setBorder(column == titleColumn && focused && keyboardNavigation() ? KEYBOARD_FOCUS : CELL_PADDING);
                 return this;
             }
         });
@@ -127,15 +129,16 @@ final class DataTable extends JTable {
         int column = columnAtPoint(point);
         if (row < 0 || column < 0) return null;
         Object value = getValueAt(row, column);
-        return value == null || value instanceof Progress || statusColor(value) != null ? null : value.toString();
+        if (value instanceof Progress progress) return progress.percent() == null ? "진도 확인 필요" : null;
+        return value == null || statusColor(value) != null ? null : value.toString();
     }
 
     private int titleAt(Point point) {
         int row = rowAtPoint(point);
-        if (row < 0 || columnAtPoint(point) != 0) return -1;
-        Rectangle cell = getCellRect(row, 0, false);
+        if (row < 0 || columnAtPoint(point) != titleColumn) return -1;
+        Rectangle cell = getCellRect(row, titleColumn, false);
         FontMetrics font = getFontMetrics(titleFont);
-        int width = Math.min(cell.width - TABLE_INSET * 2, font.stringWidth(getValueAt(row, 0).toString()));
+        int width = Math.min(cell.width - TABLE_INSET * 2, font.stringWidth(getValueAt(row, titleColumn).toString()));
         int height = font.getHeight();
         Rectangle title = new Rectangle(cell.x + TABLE_INSET, cell.y + (cell.height - height) / 2, width, height);
         return title.contains(point) ? row : -1;

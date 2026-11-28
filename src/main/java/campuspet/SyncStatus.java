@@ -7,6 +7,7 @@ import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 
 final class SyncStatus extends JLabel {
+    private static final float BACKGROUND_OPACITY = 0.55f;
     private final JLayeredPane layer;
     private final Timer fade;
     private final Timer dismiss;
@@ -47,8 +48,8 @@ final class SyncStatus extends JLabel {
 
     private void position() {
         Dimension size = getPreferredSize();
-        int width = Math.min(size.width, Math.max(0, layer.getWidth() - 40));
-        setBounds(layer.getWidth() - 20 - width, layer.getHeight() - 12 - size.height, width, size.height);
+        int width = Math.min(size.width, layer.getWidth());
+        setBounds(layer.getWidth() - width, Math.max(0, layer.getHeight() - size.height), width, size.height);
     }
 
     private void advance() {
@@ -64,10 +65,10 @@ final class SyncStatus extends JLabel {
 
     @Override protected void paintComponent(Graphics graphics) {
         Graphics2D pen = (Graphics2D) graphics.create();
-        pen.setComposite(AlphaComposite.SrcOver.derive(opacity * 0.94f));
-        pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        pen.setColor(Theme.NAVY);
-        pen.fillRoundRect(0, 0, getWidth(), getHeight(), 8, 8);
+        pen.setComposite(AlphaComposite.SrcOver.derive(opacity * BACKGROUND_OPACITY));
+        pen.setColor(Color.BLACK);
+        pen.fillRect(0, 0, getWidth(), getHeight());
+        pen.setComposite(AlphaComposite.SrcOver.derive(opacity));
         super.paintComponent(pen);
         pen.dispose();
     }

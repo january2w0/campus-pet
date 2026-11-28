@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CancellationException;
@@ -28,15 +29,18 @@ import campuspet.school.SchoolBrowser;
 
 public final class CampusPet {
     @FunctionalInterface
-    private interface Task<T> { T run() throws Exception; }
+    private interface Save<I, O> { O apply(I input) throws Exception; }
 
+    private final ExecutorService school = Executors.newSingleThreadExecutor(task -> new Thread(task, "campus-pet-school"));
     private final ExecutorService database = Executors.newSingleThreadExecutor(task -> new Thread(task, "campus-pet-data"));
-    private AcademicStore store;
+    private AcademicStore preferences;
+    private AcademicStore schoolStore;
     private Dashboard dashboard;
     private PetWindow pet;
     private SavedSchoolLogin savedLogin;
     private AcademicStore.Snapshot data;
     private String schoolSession;
+    private boolean keepSchoolSession;
     private String schoolOwner;
     private SchoolBrowser schoolBrowser;
     private SchoolBrowser schoolLinksBrowser;
@@ -75,44 +79,110 @@ public final class CampusPet {
         savedLogin = new SavedSchoolLogin(file);
         dashboard = new Dashboard(this);
         run(() -> {
-            store = new AcademicStore(file);
-            AcademicStore.Snapshot snapshot = store.read();
-            byte[] image = snapshot.pet().image();
+            preferences = new AcademicStore(file);
+            AcademicStore.Pet settings = preferences.readPet();
+            byte[] image = settings.image();
             BufferedImage restored = image == null ? null : ImageIO.read(new ByteArrayInputStream(image));
-            return new Startup(snapshot, restored);
+            return new Startup(settings, restored);
         }, loaded -> {
-            AcademicStore.Snapshot snapshot = loaded.snapshot();
+            AcademicStore.Pet settings = loaded.settings();
             pet = new PetWindow(this);
-            pet.resizeTo(snapshot.pet().size());
-            pet.place(snapshot.pet().x(), snapshot.pet().y());
+            pet.resizeTo(settings.size());
+            pet.place(settings.x(), settings.y());
             pet.setPhoto(loaded.photo());
-            petEnabled = snapshot.pet().visible();
-            data = snapshot;
+            petEnabled = settings.visible();
             dashboard.showLogin();
             openDashboard();
+            restoreSchoolSession();
         });
     }
 
-    private record Startup(AcademicStore.Snapshot snapshot, BufferedImage photo) {}
+    private void restoreSchoolSession() {
+        if (!savedLogin.hasSession()) return;
+        syncing = true;
+        dashboard.setSchoolBusy(true);
+        dashboard.schoolProgress("저장된 학교 연결을 확인하는 중…");
+        run(school, () -> {
+            var saved = savedLogin.loadSession();
+            var account = preferences.forSchoolOwner(saved.owner());
+            schoolBrowser = new SchoolBrowser(saved.browserState());
+            try {
+                schoolBrowser.openClassHome();
+                var connection = new SchoolConnection(saved.owner(), schoolBrowser.session(), schoolBrowser.accountName());
+                var snapshot = account.read();
+                schoolStore = account;
+                return new SchoolWorkspace(connection, snapshot);
+            } catch (Exception failure) {
+                closeSchoolBrowser();
+                throw failure;
+            }
+        }, restored -> {
+            syncing = false;
+            keepSchoolSession = true;
+            showSchoolWorkspace(restored.connection(), restored.snapshot());
+            loadSchoolView();
+        }, failure -> {
+            syncing = false;
+            dashboard.setSchoolBusy(false);
+            if (!handleExpiredSession(failure)) {
+                dashboard.schoolError("저장된 학교 연결을 복원하지 못했습니다. 학교 계정으로 로그인해 주세요.", false);
+            }
+        });
+    }
 
-    private record SignIn(Task<SavedSchoolLogin.Entry> load, boolean remember) {}
+    private void showSchoolWorkspace(SchoolConnection connection, AcademicStore.Snapshot snapshot) {
+        schoolSession = connection.session();
+        schoolOwner = connection.owner();
+        dashboard.setSchoolAccountName(connection.accountName());
+        dashboard.setSchoolBusy(syncing);
+        apply(snapshot);
+        dashboard.schoolAuthenticated();
+        pet.setVisible(petEnabled);
+        syncTimer.restart();
+    }
+
+    private record Startup(AcademicStore.Pet settings, BufferedImage photo) {}
+
+    private record SignIn(String account, char[] secret, boolean remember) {}
 
     private record DetailRead(Item item, long generation, long requestedAt) {}
 
     private record RefreshAttempt(long finishedAt, boolean complete) {}
 
-    private record SyncResult(AcademicStore.Snapshot snapshot, String owner, String session,
-                              boolean complete, boolean saveFailed) {}
+    private record SchoolConnection(String owner, String session, String accountName) {}
 
-    private <T> void run(Task<T> task, Consumer<T> callback) {
-        run(task, callback, failure -> AppDialog.message(dashboard, "작업을 완료하지 못했습니다", failure.getMessage()));
+    private record SchoolWorkspace(SchoolConnection connection, AcademicStore.Snapshot snapshot) {}
+
+    private record SchoolDownload(SchoolSync.Download records, SchoolConnection connection) {}
+
+    private record SyncResult(AcademicStore.Snapshot snapshot, SchoolConnection connection, boolean complete) {}
+
+    private <T> void run(Callable<T> task, Consumer<T> callback) {
+        run(database, task, callback, failure -> AppDialog.message(dashboard, "작업을 완료하지 못했습니다", failure.getMessage()));
     }
 
-    private <T> void run(Task<T> task, Consumer<T> callback, Consumer<Throwable> onFailure) {
+    private <T> void run(ExecutorService queue, Callable<T> task, Consumer<T> callback, Consumer<Throwable> onFailure) {
+        if (!quitting) queue.execute(worker(task, callback, onFailure));
+    }
+
+    // Commit in database order before the browser starts its next lookup.
+    private <I, T> void fetchAndSave(Callable<I> fetch, Save<I, T> save, Consumer<T> callback, Consumer<Throwable> onFailure) {
         if (quitting) return;
-        database.execute(new SwingWorker<T, Void>() {
+        school.execute(() -> {
+            try {
+                I fetched = fetch.call();
+                database.submit(worker(() -> save.apply(fetched), callback, onFailure)).get();
+            } catch (Exception failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                SwingUtilities.invokeLater(() -> { if (!quitting) onFailure.accept(failure); });
+            }
+        });
+    }
+
+    private <T> SwingWorker<T, Void> worker(Callable<T> task, Consumer<T> callback, Consumer<Throwable> onFailure) {
+        return new SwingWorker<>() {
             @Override
-            protected T doInBackground() throws Exception { return task.run(); }
+            protected T doInBackground() throws Exception { return task.call(); }
 
             @Override
             protected void done() {
@@ -124,31 +194,17 @@ public final class CampusPet {
                     onFailure.accept(cause);
                 }
             }
-        });
+        };
     }
 
     void signIn(String account, char[] secret, boolean remember) {
-        var credentials = new SavedSchoolLogin.Entry(account, secret);
-        if (!syncSchool(new SignIn(() -> credentials, remember), true)) Arrays.fill(secret, '\0');
+        if (!syncSchool(new SignIn(account, secret, remember && SavedSchoolLogin.supported()), true)) {
+            Arrays.fill(secret, '\0');
+        }
     }
-
-    void signInSaved() { syncSchool(new SignIn(this::readSavedLogin, false), true); }
 
     void refreshSchool() {
         if (syncSchool(null, true)) detailsValidAfter = System.nanoTime();
-    }
-
-    boolean hasSavedLogin() { return savedLogin.exists(); }
-
-    void forgetSavedLogin() {
-        run(() -> { savedLogin.forget(); return null; }, ignored -> dashboard.updateSavedLogin());
-    }
-
-    private SavedSchoolLogin.Entry readSavedLogin() {
-        try { return savedLogin.load(); }
-        catch (IOException | RuntimeException | UnsatisfiedLinkError failure) {
-            throw new IllegalStateException("저장된 계정을 읽을 수 없습니다. 학번과 비밀번호를 다시 입력해 주세요.");
-        }
     }
 
     boolean hasSchoolSession() { return schoolSession != null; }
@@ -161,35 +217,29 @@ public final class CampusPet {
     }
 
     void saveAttendanceRules(String courseId, AttendanceRules rules) {
-        String owner = schoolOwner;
-        updateLocalRecords(() -> {
-            store.saveAttendanceRules(courseId, rules, owner);
-            return store.read();
-        }, () -> {});
+        updateLocalRecords((store, owner) -> store.saveAttendanceRules(courseId, rules, owner), () -> {});
     }
 
     void savePersonalSchedule(Item item, Runnable onSaved) {
-        String owner = schoolOwner;
-        updateLocalRecords(() -> {
-            store.savePersonalSchedule(item, owner);
-            return store.read();
-        }, onSaved);
+        updateLocalRecords((store, owner) -> store.savePersonalSchedule(item, owner), onSaved);
     }
 
     void deletePersonalSchedule(Item item) {
-        String owner = schoolOwner;
-        updateLocalRecords(() -> {
-            store.deletePersonalSchedule(item, owner);
-            return store.read();
-        }, () -> {});
+        updateLocalRecords((store, owner) -> store.deletePersonalSchedule(item, owner), () -> {});
     }
 
-    private void updateLocalRecords(Task<AcademicStore.Snapshot> task, Runnable onSaved) {
+    @FunctionalInterface
+    private interface LocalEdit { void save(AcademicStore store, String owner) throws java.sql.SQLException; }
+
+    private void updateLocalRecords(LocalEdit edit, Runnable onSaved) {
         if (!hasSchoolSession()) return;
         long generation = schoolGeneration;
-        run(() -> {
-            if (schoolGeneration != generation) throw new CancellationException();
-            return task.run();
+        AcademicStore account = schoolStore;
+        String owner = schoolOwner;
+        run(database, () -> {
+            // A confirmed edit belongs to the account captured when the user saved it.
+            edit.save(account, owner);
+            return account.read();
         }, snapshot -> {
             if (schoolGeneration != generation) return;
             apply(snapshot);
@@ -203,8 +253,8 @@ public final class CampusPet {
     void loadSchoolView() {
         if (!hasSchoolSession() || !dashboard.isVisible()) return;
         SchoolSync.Request request = dashboard.schoolRequest();
-        if (request == null) return;
         visibleRequest = request;
+        if (request == null) return;
         RefreshAttempt last = refreshed.get(request);
         int interval = last == null || last.complete() ? REFRESH_INTERVAL : PARTIAL_RETRY_INTERVAL;
         if (last == null || System.currentTimeMillis() - last.finishedAt() >= interval) {
@@ -229,21 +279,19 @@ public final class CampusPet {
         String session = schoolSession;
         String owner = schoolOwner;
         long generation = schoolGeneration;
-        run(() -> {
+        AcademicStore account = schoolStore;
+        fetchAndSave(() -> {
             if (schoolGeneration != generation || !dialogOpen.getAsBoolean()) throw new CancellationException();
-            Item latest = store.latestItem(item.id());
-            if (recentSchoolDetail(latest) != null) return latest;
+            Item latest = account.latestItem(item.id());
+            if (recentSchoolDetail(latest) != null) return detailReads.get(item.id());
             long requestedAt = System.nanoTime();
             if (schoolBrowser == null) schoolBrowser = new SchoolBrowser(session);
-            Item updated = switch (latest.kind()) {
-                case ASSIGNMENT -> SchoolSync.readAssignment(schoolBrowser, latest);
-                case EXAM -> SchoolSync.readExam(schoolBrowser, latest);
-                case NOTICE -> SchoolSync.readNotice(schoolBrowser, latest);
-                case VIDEO -> throw new IllegalArgumentException("온라인 강의는 영상 플레이어에서 엽니다.");
-            };
+            return new DetailRead(SchoolSync.readDetail(schoolBrowser, latest), generation, requestedAt);
+        }, read -> {
             if (schoolGeneration != generation) throw new CancellationException();
-            Item saved = store.saveSchoolDetail(updated, owner);
-            detailReads.put(item.id(), new DetailRead(saved, generation, requestedAt));
+            if (detailReads.get(item.id()) == read) return read.item();
+            Item saved = account.saveSchoolDetail(read.item(), owner);
+            detailReads.put(item.id(), new DetailRead(saved, generation, read.requestedAt()));
             return saved;
         }, updated -> {
             if (schoolGeneration != generation) return;
@@ -280,7 +328,7 @@ public final class CampusPet {
         long generation = schoolGeneration;
         pendingSchoolPages++;
         if (!syncing) dashboard.schoolProgress(progress);
-        run(() -> {
+        run(school, () -> {
             if (schoolGeneration != generation) throw new CancellationException();
             if (schoolLinksBrowser == null || !schoolLinksBrowser.isOpen()) {
                 closeSchoolLinksBrowser();
@@ -326,21 +374,17 @@ public final class CampusPet {
         return accepted.get() && schoolGeneration == generation;
     }
 
-    void schoolWindowHidden() {
-        if (dashboard.isVisible()) return;
-        visibleRequest = null;
-        if (!syncing && !quitting) database.execute(() -> {
-            if (visibleRequest == null) closeSchoolBrowser();
-        });
-    }
-
     void logoutSchool() {
         schoolGeneration++;
         clearSchoolSession();
-        updatePetBadge();
-        dashboard.setSchoolBusy(syncing);
         dashboard.showLogin();
-        dashboard.schoolProgress(syncing ? "이전 갱신을 종료하는 중…" : " ");
+        dashboard.setSchoolBusy(syncing);
+        if (syncing) dashboard.schoolProgress("이전 갱신을 종료하는 중…");
+        try {
+            savedLogin.clear();
+        } catch (IOException failure) {
+            dashboard.schoolError("이 PC에 저장된 학교 연결을 지우지 못했습니다.", false);
+        }
     }
 
     private boolean handleExpiredSession(Throwable failure) {
@@ -353,13 +397,18 @@ public final class CampusPet {
 
     private void clearSchoolSession() {
         schoolSession = null;
+        keepSchoolSession = false;
         schoolOwner = null;
+        data = null;
         visibleRequest = null;
         pet.setVisible(false);
         refreshed.clear();
         detailReads.clear();
         syncTimer.stop();
-        database.execute(this::closeSchoolConnections);
+        school.execute(() -> {
+            schoolStore = null;
+            closeSchoolConnections();
+        });
     }
 
     private void closeSchoolBrowser() {
@@ -382,7 +431,7 @@ public final class CampusPet {
     private boolean syncSchool(SignIn signIn, boolean manual) {
         boolean signingIn = signIn != null;
         SchoolSync.Request request = signingIn ? SchoolSync.Request.page(SchoolSync.Scope.CALENDAR) : dashboard.schoolRequest();
-        if (data == null || request == null || syncing || quitting || !signingIn && schoolSession == null) {
+        if (preferences == null || request == null || syncing || quitting || signingIn == hasSchoolSession()) {
             return false;
         }
         String savedSession = signingIn ? null : schoolSession;
@@ -391,47 +440,42 @@ public final class CampusPet {
         visibleRequest = request;
         Runnable checkView = () -> {
             SchoolSync.Request current = visibleRequest;
-            if (schoolGeneration != generation || current == null || !signingIn && !request.equals(current)) {
+            if (schoolGeneration != generation || current == null || !request.covers(current)) {
                 throw new CancellationException();
             }
         };
         syncing = true;
         dashboard.setSchoolBusy(true);
         dashboard.schoolProgress("학교 연결을 준비하는 중…");
-        run(() -> {
-            SavedSchoolLogin.Entry login = null;
-            boolean saveFailed = false;
+        fetchAndSave(() -> {
             try {
-                if (signingIn) login = signIn.load().run();
-                String owner = login == null ? savedOwner : HexFormat.of().formatHex(
-                        MessageDigest.getInstance("SHA-256").digest(login.account().getBytes(StandardCharsets.UTF_8)));
-                if (login != null) {
-                    store.verifyOwner(owner);
-                    boolean remember = signIn.remember();
+                String owner = signingIn ? HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                        .digest(signIn.account().getBytes(StandardCharsets.UTF_8))) : savedOwner;
+                if (signingIn) {
+                    try {
+                        savedLogin.clear();
+                    } catch (IOException failure) {
+                        throw new IllegalStateException("이 PC에 저장된 학교 연결을 지우지 못했습니다.", failure);
+                    }
                     closeSchoolBrowser();
                     schoolBrowser = new SchoolBrowser(null);
+                    AcademicStore.Snapshot snapshot;
                     try {
-                        schoolBrowser.signIn(login.account(), remember ? login.secret().clone() : login.secret());
-                    } catch (RuntimeException failure) {
+                        schoolBrowser.signIn(signIn.account(), signIn.secret());
+                        checkView.run();
+                        var account = preferences.forSchoolOwner(owner);
+                        snapshot = account.read();
+                        checkView.run();
+                        schoolStore = account;
+                    } catch (Exception failure) {
                         closeSchoolBrowser();
                         throw failure;
                     }
-                    if (schoolGeneration != generation) throw new CancellationException();
-                    if (remember && SavedSchoolLogin.supported()) {
-                        try { savedLogin.save(login); }
-                        catch (IOException | RuntimeException | UnsatisfiedLinkError failure) { saveFailed = true; }
-                    }
-                    Arrays.fill(login.secret(), '\0');
-                    String session = schoolBrowser.session();
+                    var connection = new SchoolConnection(owner, schoolBrowser.session(), "");
                     SwingUtilities.invokeLater(() -> {
                         if (schoolGeneration != generation || quitting) return;
-                        schoolSession = session;
-                        schoolOwner = owner;
-                        dashboard.setSchoolBusy(true);
-                        apply(data);
-                        dashboard.schoolAuthenticated();
-                        pet.setVisible(petEnabled);
-                        syncTimer.restart();
+                        keepSchoolSession = signIn.remember();
+                        showSchoolWorkspace(connection, snapshot);
                     });
                 } else if (schoolBrowser == null) {
                     schoolBrowser = new SchoolBrowser(savedSession);
@@ -444,30 +488,37 @@ public final class CampusPet {
                     });
                 }, (stage, elapsed) -> {});
                 checkView.run();
-                String session = schoolBrowser.session();
-                store.importSchool(download, owner);
-                return new SyncResult(store.read(), owner, session, download.warnings().isEmpty(), saveFailed);
+                var connection = new SchoolConnection(owner, schoolBrowser.session(), schoolBrowser.accountName());
+                return new SchoolDownload(download, connection);
             } finally {
-                if (login != null) Arrays.fill(login.secret(), '\0');
+                if (signingIn) Arrays.fill(signIn.secret(), '\0');
             }
+        }, fetched -> {
+            checkView.run();
+            schoolStore.importSchool(fetched.records(), fetched.connection().owner());
+            return new SyncResult(schoolStore.read(), fetched.connection(), fetched.records().warnings().isEmpty());
         }, result -> {
             if (!finishSchoolSync(generation)) return;
-            schoolSession = result.session();
-            schoolOwner = result.owner();
-            refreshed.put(request, new RefreshAttempt(System.currentTimeMillis(), result.complete()));
+            schoolSession = result.connection().session();
+            schoolOwner = result.connection().owner();
+            String name = result.connection().accountName();
+            if (!name.isBlank()) dashboard.setSchoolAccountName(name);
+            var attempt = new RefreshAttempt(System.currentTimeMillis(), result.complete());
+            refreshed.put(request, attempt);
+            if (request.scope() == SchoolSync.Scope.CALENDAR && attempt.complete()) {
+                refreshed.put(SchoolSync.Request.page(SchoolSync.Scope.NOTICES), attempt);
+            }
             dashboard.setSchoolBusy(false);
             apply(result.snapshot());
             if (!result.complete() && request.equals(dashboard.schoolRequest())) {
                 dashboard.schoolError("일부 기록을 가져오지 못했습니다. 프로필에서 다시 갱신할 수 있습니다.", false);
             }
-            if (result.saveFailed()) dashboard.schoolError("이 Windows 사용자에게 학교 계정을 저장하지 못했습니다.", false);
             followSchoolView(request);
         }, failure -> {
             if (!finishSchoolSync(generation)) return;
             if (failure instanceof CancellationException) {
                 dashboard.setSchoolBusy(false);
-                if (dashboard.isVisible()) loadSchoolView();
-                else schoolWindowHidden();
+                loadSchoolView();
                 return;
             }
             if (handleExpiredSession(failure)) return;
@@ -476,9 +527,7 @@ public final class CampusPet {
                     : failure instanceof java.sql.SQLException ? "학사 기록을 로컬 데이터베이스에 저장하지 못했습니다."
                     : "학교 기록을 가져오는 중 오류가 발생했습니다. 앱을 재실행한 뒤 다시 시도해 주세요.";
             dashboard.schoolError(message, manual);
-            if (failure instanceof SchoolBrowser.RequestLimited) {
-                if (!dashboard.isVisible()) schoolWindowHidden();
-            } else followSchoolView(request);
+            if (!(failure instanceof SchoolBrowser.RequestLimited)) followSchoolView(request);
         });
         return true;
     }
@@ -487,13 +536,11 @@ public final class CampusPet {
         syncing = false;
         if (schoolGeneration == generation) return true;
         dashboard.setSchoolBusy(false);
-        dashboard.schoolProgress(" ");
         return false;
     }
 
     private void followSchoolView(SchoolSync.Request completed) {
-        if (!dashboard.isVisible()) schoolWindowHidden();
-        else if (!completed.equals(dashboard.schoolRequest())) loadSchoolView();
+        if (!completed.equals(dashboard.schoolRequest())) loadSchoolView();
     }
 
     private void apply(AcademicStore.Snapshot snapshot) {
@@ -511,7 +558,7 @@ public final class CampusPet {
 
     void movePet(Point location) {
         run(() -> {
-            store.setPetLocation(location.x, location.y);
+            preferences.setPetLocation(location.x, location.y);
             return null;
         }, unused -> {});
     }
@@ -525,11 +572,12 @@ public final class CampusPet {
     boolean isPetVisible() { return pet != null && pet.isVisible(); }
 
     void setPetVisible(boolean visible) {
-        if (!hasSchoolSession() || petEnabled == visible) return;
-        petEnabled = visible;
+        if (!hasSchoolSession()) return;
         pet.setVisible(visible);
         if (!visible && !dashboard.isVisible()) openDashboard();
-        run(() -> { store.setPetVisible(visible); return null; }, ignored -> {});
+        if (petEnabled == visible) return;
+        petEnabled = visible;
+        run(() -> { preferences.setPetVisible(visible); return null; }, ignored -> {});
     }
 
     int petSize() { return pet == null ? PetWindow.DEFAULT_SIZE : pet.getWidth(); }
@@ -541,7 +589,7 @@ public final class CampusPet {
         pet.resizeTo(size);
         Point location = pet.getLocation();
         run(() -> {
-            store.setPetSize(size, location.x, location.y);
+            preferences.setPetSize(size, location.x, location.y);
             return null;
         }, unused -> {});
     }
@@ -565,7 +613,7 @@ public final class CampusPet {
             BufferedImage thumb = readPhoto(selected);
             var bytes = new ByteArrayOutputStream();
             ImageIO.write(thumb, "png", bytes);
-            store.setPetImage(bytes.toByteArray());
+            preferences.setPetImage(bytes.toByteArray());
             return thumb;
         }, image -> {
             pet.setPhoto(image);
@@ -576,7 +624,7 @@ public final class CampusPet {
     void resetPhoto(Runnable refreshPreview) {
         if (pet == null) return;
         run(() -> {
-            store.setPetImage(null);
+            preferences.setPetImage(null);
             return null;
         }, unused -> {
             pet.setPhoto(null);
@@ -614,12 +662,10 @@ public final class CampusPet {
         }
     }
 
-    void toggleDashboard() {
-        if (dashboard.isVisible() && dashboard.isActive()) dashboard.setVisible(false);
-        else {
-            if (hasSchoolSession()) dashboard.selectCalendar();
-            openDashboard();
-        }
+    void openCalendarFromPet() {
+        if (quitting || !hasSchoolSession() || (dashboard.isVisible() && dashboard.isActive())) return;
+        dashboard.selectCalendar();
+        openDashboard();
     }
 
     private void openDashboard() {
@@ -637,7 +683,21 @@ public final class CampusPet {
         if (pet != null) pet.dispose();
         dashboard.dispose();
         schoolGeneration++;
-        database.execute(this::closeSchoolConnections);
-        database.shutdown();
+        String owner = schoolOwner;
+        String session = keepSchoolSession ? schoolSession : null;
+        school.execute(() -> {
+            try {
+                if (session != null && SavedSchoolLogin.supported()) {
+                    String latest = schoolBrowser == null ? session : schoolBrowser.session();
+                    savedLogin.saveSession(new SavedSchoolLogin.Session(owner, latest));
+                }
+            } catch (IOException | RuntimeException | UnsatisfiedLinkError failure) {
+                System.err.println("학교 연결을 저장하지 못했습니다.");
+            } finally {
+                database.shutdown();
+                closeSchoolConnections();
+            }
+        });
+        school.shutdown();
     }
 }

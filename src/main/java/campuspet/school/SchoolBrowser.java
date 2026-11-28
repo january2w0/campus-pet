@@ -20,6 +20,7 @@ public final class SchoolBrowser implements AutoCloseable {
     private final Browser browser;
     private final BrowserContext context;
     public final Page page;
+    private String accountName = "";
 
     public static final class SessionExpired extends IllegalStateException {
         public SessionExpired(String detail) { super(detail); }
@@ -139,10 +140,23 @@ public final class SchoolBrowser implements AutoCloseable {
         }
     }
 
-    public void openClassHome() { openClassHome(page); }
+    public void openClassHome() {
+        openClassHome(page);
+        if (accountName.isBlank()) {
+            try {
+                accountName = (String) page.locator(".welcome-message > strong#user:visible")
+                        .evaluateAll("entries => entries.length === 1 ? entries[0].textContent.trim() : ''");
+            } catch (PlaywrightException unavailable) {
+                // The account label is optional when the school header cannot be read.
+            }
+        }
+    }
+
+    public String accountName() { return accountName; }
 
     public static void openClassHome(Page page) {
         Locator authenticated = page.locator("a[href*='/ilos/lo/logout.acl']").first();
+        if (COURSE_HOME.equals(page.url()) && authenticated.count() > 0) return;
         if (page.url().equals("about:blank") || page.url().startsWith(ECLASS + "/")) {
             try {
                 navigate(page, COURSE_HOME);

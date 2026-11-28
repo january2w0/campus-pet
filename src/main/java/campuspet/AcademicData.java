@@ -7,10 +7,12 @@ import java.time.DayOfWeek;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
+import java.util.regex.Pattern;
 
 final class AcademicData {
     static final ZoneId SCHOOL_ZONE = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private static final Pattern COURSE_SPACING = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
 
     enum Kind {
         ASSIGNMENT("과제"), EXAM("시험"), VIDEO("온라인 강의"), NOTICE("공지");
@@ -66,6 +68,10 @@ final class AcademicData {
     record Course(String id, String name, Integer totalPeriods, BigDecimal points,
                   BigDecimal absenceDeduction, BigDecimal lateDeduction,
                   BigDecimal earlyDeduction, String syllabusUrl) {
+        Course {
+            name = normalizeCourseName(name);
+        }
+
         Course withAttendanceRules(AttendanceRules rules) {
             if (rules == null) return this;
             return new Course(id, name, fallback(rules.totalPeriods(), totalPeriods), fallback(rules.points(), points),
@@ -75,6 +81,10 @@ final class AcademicData {
 
         @Override
         public String toString() { return name; }
+    }
+
+    static String normalizeCourseName(String name) {
+        return COURSE_SPACING.matcher(name).replaceAll(" ").strip();
     }
 
     private static <T> T fallback(T override, T original) { return override == null ? original : override; }
@@ -106,19 +116,9 @@ final class AcademicData {
                     postedAt, null);
         }
 
-        Item(String id, String courseId, Kind kind, String title, LocalDateTime due, State state, LocalDateTime submittedAt,
-             Integer progress, String detail, String url, LocalDateTime updatedAt, AssignmentStats statistics, PostBody formattedBody) {
-            this(id, courseId, kind, title, due, state, submittedAt, progress, detail, url, updatedAt, statistics, formattedBody, null);
-        }
-
         Item(String id, String courseId, Kind kind, String title, LocalDateTime due,
              State state, LocalDateTime submittedAt, Integer progress, String detail, String url, LocalDateTime updatedAt) {
-            this(id, courseId, kind, title, due, state, submittedAt, progress, detail, url, updatedAt, null, null);
-        }
-
-        Item(String id, String courseId, Kind kind, String title, LocalDateTime due, State state, LocalDateTime submittedAt,
-             Integer progress, String detail, String url, LocalDateTime updatedAt, AssignmentStats statistics) {
-            this(id, courseId, kind, title, due, state, submittedAt, progress, detail, url, updatedAt, statistics, null);
+            this(id, courseId, kind, title, due, state, submittedAt, progress, detail, url, updatedAt, null, null, null);
         }
 
         State displayState() {
@@ -140,13 +140,6 @@ final class AcademicData {
             };
         }
 
-        Item withDetail(String body) {
-            return withDetail(body, formattedBody);
-        }
-
-        Item withDetail(String body, PostBody format) {
-            return new Item(id, courseId, kind, title, due, state, submittedAt, progress, body, url, updatedAt, statistics, format, postedAt, exam, noticeExam);
-        }
     }
 
     record AttendanceSummary(Integer untilF, BigDecimal score) {}

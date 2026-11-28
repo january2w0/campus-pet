@@ -22,10 +22,25 @@ public final class ElectronicAttendance {
 
     private record Selection(Locator row, List<String> headers, List<String> values) {}
 
-    public static CourseRow read(Page portalPage, String courseId) {
-        try (Page page = portalPage.context().newPage()) {
+    public static Page openList(Page portalPage) {
+        Page page = portalPage.context().newPage();
+        try {
             page.setDefaultTimeout(12_000);
             page.setDefaultNavigationTimeout(15_000);
+            SchoolBrowser.navigate(page, SchoolBrowser.ATTENDANCE);
+            return page;
+        } catch (PlaywrightException unavailable) {
+            page.close();
+            return null;
+        } catch (RuntimeException failure) {
+            page.close();
+            throw failure;
+        }
+    }
+
+    public static CourseRow read(Page page, String courseId) {
+        if (page == null) return null;
+        try {
             Selection course = findCourse(page, courseId);
             if (course == null) return null;
             int hours = course.headers().indexOf("학점및강의시간");
@@ -45,6 +60,7 @@ public final class ElectronicAttendance {
     }
 
     public static void openCourse(Page page, String courseId) {
+        SchoolBrowser.navigate(page, SchoolBrowser.ATTENDANCE);
         Selection course = findCourse(page, courseId);
         if (course == null) throw new IllegalStateException("전자출결에서 선택한 과목을 찾을 수 없습니다.");
         course.row().click();
@@ -52,7 +68,6 @@ public final class ElectronicAttendance {
     }
 
     private static Selection findCourse(Page page, String courseId) {
-        SchoolBrowser.navigate(page, SchoolBrowser.ATTENDANCE);
         Locator list = table(page, "교과목코드");
         Locator rows = list.locator(CLASSES);
         rows.first().waitFor();

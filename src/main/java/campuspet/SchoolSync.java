@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -39,19 +40,16 @@ import static campuspet.AcademicData.*;
 import static campuspet.school.SchoolBrowser.*;
 
 final class SchoolSync {
+    record Board(String courseId, Kind kind) {}
+
     record Download(List<Course> courses, List<Item> items, List<OnlineAttendance> onlineAttendance,
                     List<String> warnings, Map<String, AttendanceTotals> electronicAttendance,
                     Map<String, List<ElectronicAttendance.Lesson>> weeklyAttendance, Set<String> replacedVideoIds,
-                    boolean checkedNoticeExams) {
-        Download(List<Course> courses, List<Item> items, List<OnlineAttendance> onlineAttendance,
-                 List<String> warnings, Map<String, AttendanceTotals> electronicAttendance,
-                 Map<String, List<ElectronicAttendance.Lesson>> weeklyAttendance, Set<String> replacedVideoIds) {
-            this(courses, items, onlineAttendance, warnings, electronicAttendance, weeklyAttendance, replacedVideoIds, false);
-        }
+                    boolean checkedNoticeExams, boolean fullRoster, Set<Board> completeBoards) {
         Download(List<Course> courses, List<Item> items, List<OnlineAttendance> onlineAttendance,
                  List<String> warnings, Map<String, AttendanceTotals> electronicAttendance,
                  Map<String, List<ElectronicAttendance.Lesson>> weeklyAttendance) {
-            this(courses, items, onlineAttendance, warnings, electronicAttendance, weeklyAttendance, Set.of());
+            this(courses, items, onlineAttendance, warnings, electronicAttendance, weeklyAttendance, Set.of(), false, false, Set.of());
         }
     }
 
@@ -84,6 +82,10 @@ final class SchoolSync {
     record Request(Scope scope, String courseId, String courseName) {
         static Request page(Scope scope) { return new Request(scope, "", ""); }
         static Request attendance(Course course) { return new Request(Scope.ATTENDANCE, course.id(), course.name()); }
+
+        boolean covers(Request other) {
+            return equals(other) || scope == Scope.CALENDAR && other.scope() == Scope.NOTICES;
+        }
     }
 
     private record CourseEntry(String id, String name) {}
@@ -91,9 +93,6 @@ final class SchoolSync {
     private record Plan(Course course, int weeks) {}
 
     private record ListEntry(String title, String deadline, String submission, String action, String posted) {}
-
-    private record DetailText(String screen, String body, String description,
-                              AssignmentStats statistics, PostBody formattedBody, String posted, String title) {}
 
     private static final String COURSE_SELECTOR = "em.sub_open[onclick^='eclassRoom(']";
     private static final Pattern COURSE_KEY = Pattern.compile("eclassRoom\\('([A-Z0-9]+)'\\)");
@@ -105,9 +104,10 @@ final class SchoolSync {
     private static final Pattern SHORT_POSTED_DATE = Pattern.compile("^\\d{1,2}[.\\-/]\\d{1,2}\\s");
     private static final Pattern SECONDS = Pattern.compile(":\\d{2}:(\\d{2})$");
     private static final Pattern POINTS = Pattern.compile("출석\\s*\\(\\s*(\\d+(?:\\.\\d+)?)\\s*%\\s*\\)");
-    private static final Pattern SUBMITTED_DATE = Pattern.compile("제출\\s*(?:일시|일자|시간)\\s*[:：]?\\s*(20\\d{2}[^\\r\\n]{0,32})");
     private static final Pattern VIDEO_ID = Pattern.compile(
             "viewGo\\(\\s*'([0-9]+)',\\s*'([0-9]+)',\\s*'([0-9]{12})'(?:\\s*,\\s*'[^']*'\\s*,\\s*'([^']*)')?");
+    private static final Pattern EMPTY_VIDEO_LIST = Pattern.compile("^조회할 자료가 없습니다[.]?$");
+    private static final Pattern OUTSIDE_STUDY_PERIOD = Pattern.compile("^학습 기간이 아닙니다[.]?$");
     private static final String VIDEO_LINKS = "#contents span[onclick^='viewGo(']:visible";
     private static final Pattern PROGRESS = Pattern.compile("(?<!\\d)([0-9]{1,3})\\s*%");
     private static final Pattern TOTAL = Pattern.compile("총\\s*수업\\s*(?:교시|시수)\\s*[:：]?\\s*(\\d{1,3})");
@@ -123,8 +123,6 @@ final class SchoolSync {
             }
             long homeStart = System.nanoTime();
             browser.openClassHome();
-            browser.page.locator(COURSE_SELECTOR + "[onclick^=\"eclassRoom('A\"]:visible").first()
-                    .waitFor(new Locator.WaitForOptions().setTimeout(12_000));
             List<CourseEntry> entries = courseEntries(browser.page);
             timing.accept("e-Class 로그인·과목 목록", System.nanoTime() - homeStart);
             return readPage(browser, request.scope(), entries, progress, timing);
@@ -135,10 +133,27 @@ final class SchoolSync {
 
     private static Download readPage(SchoolBrowser browser, Scope scope, List<CourseEntry> entries,
                                      Consumer<String> progress, BiConsumer<String, Long> timing) {
+        var reportForm = new AtomicReference<String>();
+        Consumer<com.microsoft.playwright.Request> rememberForm = request -> {
+            if (request.method().equals("POST") && request.url().equals(ECLASS + "/ilos/st/course/report_list.acl")) {
+                reportForm.set(request.postData());
+            }
+        };
+        if (scope == Scope.CALENDAR) browser.page.onRequest(rememberForm);
+        try {
+            return readCourses(browser.page, scope, entries, progress, timing, reportForm);
+        } finally {
+            if (scope == Scope.CALENDAR) browser.page.offRequest(rememberForm);
+        }
+    }
+
+    private static Download readCourses(Page page, Scope scope, List<CourseEntry> entries, Consumer<String> progress,
+                                        BiConsumer<String, Long> timing, AtomicReference<String> reportForm) {
         List<Course> courses = new ArrayList<>();
         List<Item> activities = new ArrayList<>();
         Set<String> replacedVideoIds = new HashSet<>();
         List<String> warnings = new ArrayList<>();
+        Set<Board> completeBoards = new HashSet<>();
         CoursePage firstPage = switch (scope) {
             case CALENDAR -> CoursePage.ASSIGNMENTS;
             case VIDEOS -> CoursePage.VIDEOS;
@@ -147,8 +162,9 @@ final class SchoolSync {
         };
         for (int index = 0; index < entries.size(); index++) {
             CourseEntry course = entries.get(index);
+            courses.add(emptyCourse(course));
             progress.accept(scope.label + " 가져오는 중 · " + (index + 1) + "/" + entries.size() + " 과목");
-            Page page = browser.page;
+            reportForm.set(null);
             long courseStart = System.nanoTime();
             boolean available;
             try {
@@ -159,29 +175,31 @@ final class SchoolSync {
             } finally {
                 timing.accept("e-Class 강의실 열기", System.nanoTime() - courseStart);
             }
-            courses.add(emptyCourse(course));
             switch (scope) {
                 case CALENDAR -> {
                     if (available) readSection(warnings, course, "과제", timing,
-                            () -> readList(page, course, Kind.ASSIGNMENT, activities, warnings, timing, false));
+                            () -> readList(page, course, Kind.ASSIGNMENT, activities, warnings, completeBoards, timing, false, null));
+                    long boardsStart = System.nanoTime();
+                    var boards = calendarBoards(page, course.id(), reportForm.get());
+                    timing.accept("e-Class 시험·공지 목록 병렬 조회", System.nanoTime() - boardsStart);
                     readSection(warnings, course, "시험", timing,
-                            () -> readList(page, course, Kind.EXAM, activities, warnings, timing, false));
+                            () -> readList(page, course, Kind.EXAM, activities, warnings, completeBoards, timing, false, boards.get(Kind.EXAM)));
                     readSection(warnings, course, "시험 공지", timing,
-                            () -> readList(page, course, Kind.NOTICE, activities, warnings, timing, true));
+                            () -> readList(page, course, Kind.NOTICE, activities, warnings, completeBoards, timing, true, boards.get(Kind.NOTICE)));
                 }
                 case VIDEOS -> {
                     if (available) readSection(warnings, course, "온라인 강의", timing,
-                            () -> readVideos(page, course, activities, replacedVideoIds));
+                            () -> readVideos(page, course, activities, replacedVideoIds, completeBoards));
                 }
                 case NOTICES -> {
                     if (available) readSection(warnings, course, "공지", timing,
-                            () -> readList(page, course, Kind.NOTICE, activities, warnings, timing, false));
+                            () -> readList(page, course, Kind.NOTICE, activities, warnings, completeBoards, timing, false, null));
                 }
                 case ATTENDANCE -> throw new IllegalArgumentException("출결은 과목을 선택해 조회해야 합니다.");
             }
         }
-        if (courses.isEmpty()) throw new IllegalStateException("학생 강의실을 읽지 못했습니다. e-Class 상태를 확인해 주세요.");
-        return new Download(courses, activities, List.of(), warnings, Map.of(), Map.of(), Set.copyOf(replacedVideoIds), scope == Scope.CALENDAR);
+        return new Download(courses, activities, List.of(), warnings, Map.of(), Map.of(), Set.copyOf(replacedVideoIds),
+                scope == Scope.CALENDAR, true, Set.copyOf(completeBoards));
     }
 
     private static Download readAttendance(SchoolBrowser browser, CourseEntry entry, Consumer<String> progress,
@@ -189,24 +207,18 @@ final class SchoolSync {
         progress.accept(entry.name() + " 출결 가져오는 중…");
         Page page = browser.page;
         List<String> warnings = new ArrayList<>();
-        Plan plan = readPlan(page, entry, warnings, timing);
         List<OnlineAttendance> online = new ArrayList<>();
-        readSection(warnings, entry, "출석", timing, () -> {
-            var attendance = CoursePage.ONLINE_ATTENDANCE;
-            if (plan.course().syllabusUrl().isEmpty()) {
-                // A pending redirect on the failed plan page can interrupt the next navigation.
-                try (Page fresh = page.context().newPage()) {
-                    if (openCourseMenu(fresh, entry.id(), attendance)) addOnlineAttendance(fresh, entry, online);
-                }
-            } else if (menu(page, attendance.menu, attendance.path)) {
-                addOnlineAttendance(page, entry, online);
-            }
-        });
-
-        long attendanceStart = System.nanoTime();
-        progress.accept(entry.name() + " 전자출결 가져오는 중…");
-        ElectronicAttendance.CourseRow row = ElectronicAttendance.read(page, entry.id());
-        timing.accept("전자출결", System.nanoTime() - attendanceStart);
+        Plan plan;
+        ElectronicAttendance.CourseRow row;
+        // Let the attendance site's course list load while e-Class serves the syllabus.
+        try (Page attendanceList = ElectronicAttendance.openList(page)) {
+            plan = readPlan(page, entry, warnings, timing);
+            readOnlineAttendance(page, entry, warnings, timing, plan, online);
+            long attendanceStart = System.nanoTime();
+            progress.accept(entry.name() + " 전자출결 가져오는 중…");
+            row = ElectronicAttendance.read(attendanceList, entry.id());
+            timing.accept("전자출결 상세", System.nanoTime() - attendanceStart);
+        }
         if (row == null) {
             warnings.add(entry.name() + " 전자출결");
             return new Download(List.of(plan.course()), List.of(), online, warnings, Map.of(), Map.of());
@@ -221,6 +233,21 @@ final class SchoolSync {
         else weekly = Map.of(entry.id(), row.lessons());
         var totals = new AttendanceTotals(row.present(), row.late(), row.early(), row.absent());
         return new Download(List.of(course), List.of(), online, warnings, Map.of(entry.id(), totals), weekly);
+    }
+
+    private static void readOnlineAttendance(Page page, CourseEntry entry, List<String> warnings,
+                                             BiConsumer<String, Long> timing, Plan plan, List<OnlineAttendance> online) {
+        readSection(warnings, entry, "출석", timing, () -> {
+            var attendance = CoursePage.ONLINE_ATTENDANCE;
+            if (plan.course().syllabusUrl().isEmpty()) {
+                // A pending redirect on the failed plan page can interrupt the next navigation.
+                try (Page fresh = page.context().newPage()) {
+                    if (openCourseMenu(fresh, entry.id(), attendance)) addOnlineAttendance(fresh, entry, online);
+                }
+            } else if (menu(page, attendance.menu, attendance.path)) {
+                addOnlineAttendance(page, entry, online);
+            }
+        });
     }
 
     private static void addOnlineAttendance(Page page, CourseEntry course, List<OnlineAttendance> online) {
@@ -280,16 +307,33 @@ final class SchoolSync {
     }
 
     @SuppressWarnings("unchecked")
-    private static List<CourseEntry> courseEntries(Page page) {
-        var rows = (List<List<String>>) page.locator(COURSE_SELECTOR + ":visible").evaluateAll(
-                "links => links.map(link => [link.getAttribute('onclick'), link.innerText])");
+    static List<CourseEntry> courseEntries(Page page) {
+        var roster = page.locator("#contentsIndex .m-box2:has(> .title-01:has-text('수강과목')) > ol");
+        var empty = Pattern.compile("^(?:조회할 자료가 없습니다|(?:등록된 |수강 중인 )?(?:수강)?과목이 없습니다)[.]?$");
+        roster.locator(COURSE_SELECTOR).or(roster.getByText(empty)).first()
+                .waitFor(new Locator.WaitForOptions().setTimeout(12_000));
+        var rows = (List<List<String>>) roster.locator(":scope > li:not(.term_info)").evaluateAll("""
+                rows => rows.map(row => {
+                  const link = row.querySelector('em.sub_open');
+                  return [link?.getAttribute('onclick') || '', (link || row).textContent.trim()];
+                })
+                """);
         var entries = new java.util.LinkedHashMap<String, CourseEntry>();
+        boolean confirmed = false;
         for (var row : rows) {
+            String name = normalizeCourseName(row.get(1));
+            if (row.get(0).isEmpty() && name.isEmpty()) continue;
+            if (row.get(0).isEmpty() && empty.matcher(name).matches()) {
+                confirmed = true;
+                continue;
+            }
             Matcher key = COURSE_KEY.matcher(row.get(0));
-            if (!key.find() || !key.group(1).startsWith("A")) continue;
+            if (!key.find() || name.isEmpty()) throw new IllegalStateException("수강과목 목록을 확인할 수 없습니다.");
+            confirmed = true;
             String id = key.group(1);
-            entries.putIfAbsent(id, new CourseEntry(id, row.get(1).strip()));
+            if (id.startsWith("A")) entries.putIfAbsent(id, new CourseEntry(id, name));
         }
+        if (!confirmed) throw new IllegalStateException("수강과목 목록을 확인할 수 없습니다.");
         return List.copyOf(entries.values());
     }
 
@@ -385,7 +429,8 @@ final class SchoolSync {
     }
 
     @SuppressWarnings("unchecked")
-    private static void readVideos(Page page, CourseEntry course, List<Item> activities, Set<String> replacedVideoIds) {
+    private static void readVideos(Page page, CourseEntry course, List<Item> activities,
+                                   Set<String> replacedVideoIds, Set<Board> completeBoards) {
         var lessons = (List<List<String>>) videoLessons(page).evaluateAll("""
                     links => links.map(el => {
                       let node = el.parentElement;
@@ -402,9 +447,14 @@ final class SchoolSync {
                       return [el.getAttribute('onclick'), el.innerText, area];
                     })
                     """);
+        boolean complete = page.locator("#lecture_form .lecture-box").getByText(OUTSIDE_STUDY_PERIOD).count() == 0
+                && (!lessons.isEmpty() || page.locator("#contents").getByText(EMPTY_VIDEO_LIST).isVisible());
         for (var lesson : lessons) {
             Matcher match = VIDEO_ID.matcher(lesson.get(0));
-            if (!match.find()) continue;
+            if (!match.find()) {
+                complete = false;
+                continue;
+            }
             Integer percent = percent(lesson.get(2));
             State state = percent == null ? State.UNKNOWN : percent >= 100 ? State.WATCHED
                     : percent == 0 ? State.NOT_WATCHED : State.WATCHING;
@@ -418,6 +468,7 @@ final class SchoolSync {
                     course.id(), Kind.VIDEO, videoTitle(match, lesson.get(1)),
                     due, state, null, percent, "", reference(page.url(), course.id()), now()));
         }
+        if (complete) completeBoards.add(new Board(course.id(), Kind.VIDEO));
     }
 
     static void openVideo(Page page, Item video, Predicate<String> confirm) {
@@ -450,8 +501,10 @@ final class SchoolSync {
     private static Locator videoLessons(Page page) {
         // e-Class fills #lecture_form after the initial document has loaded.
         Locator links = page.locator(VIDEO_LINKS);
-        Locator empty = page.locator("#contents").getByText(Pattern.compile("^조회할 자료가 없습니다[.]?$"));
-        links.or(empty).first().waitFor();
+        Locator empty = page.locator("#contents").getByText(EMPTY_VIDEO_LIST);
+        Locator outsideStudyPeriod = page.locator("#lecture_form .lecture-box")
+                .getByText(OUTSIDE_STUDY_PERIOD);
+        links.or(empty).or(outsideStudyPeriod).first().waitFor();
         return links;
     }
 
@@ -495,7 +548,7 @@ final class SchoolSync {
         }
         var entries = listEntries(page, null);
         if (entries == null) throw new IllegalStateException("학교 게시물 목록을 읽을 수 없습니다.");
-        if (item.kind() == Kind.NOTICE) entries = noticePages(page, entries, null);
+        entries = boardPages(page, entries, null);
         var matches = entries.stream().filter(entry -> entry.title().strip().equals(item.title())).distinct().toList();
         if (matches.isEmpty()) throw new IllegalStateException("학교 목록에서 이 게시물을 찾을 수 없습니다.");
         if (matches.size() > 1) throw new IllegalStateException("같은 제목의 게시물이 여러 개 있어 원본을 열 수 없습니다.");
@@ -504,9 +557,9 @@ final class SchoolSync {
             navigate(page, fresh, listUrl);
         } else {
             var title = workRows(page).getByText(item.title(), new Locator.GetByTextOptions().setExact(true));
-            if (item.kind() == Kind.NOTICE && title.count() == 0) {
+            if (title.count() == 0) {
                 navigate(page, listUrl);
-                noticePages(page, listEntries(page, null), item.title());
+                boardPages(page, listEntries(page, null), item.title());
             }
             title.click();
         }
@@ -554,12 +607,16 @@ final class SchoolSync {
     }
 
     private static void readList(Page page, CourseEntry course, Kind kind, List<Item> activities,
-                                 List<String> warnings, BiConsumer<String, Long> timing, boolean checkNoticeExams) {
+                                 List<String> warnings, Set<Board> completeBoards, BiConsumer<String, Long> timing, boolean checkNoticeExams,
+                                 List<ListEntry> entries) {
         long start = System.nanoTime();
         String listUrl = page.url();
-        List<ListEntry> entries = null;
-        if (checkNoticeExams) {
-            if (!menu(page, CoursePage.NOTICES.menu, CoursePage.NOTICES.path)) return;
+        if (entries != null) {
+            listUrl = ECLASS + "/ilos/st/course/" + board(kind) + "_list_form.acl";
+        } else if (checkNoticeExams) {
+            if (!menu(page, CoursePage.NOTICES.menu, CoursePage.NOTICES.path)) {
+                throw new IllegalArgumentException("통합 일정에서 공지 목록을 확인하지 못했습니다.");
+            }
             listUrl = page.url();
         } else if (kind == Kind.EXAM) {
             String section = board(kind);
@@ -574,15 +631,23 @@ final class SchoolSync {
                 listUrl = page.url();
             }
         }
+        boolean onScreen = entries == null;
         if (entries == null) entries = listEntries(page, null);
         if (entries == null) throw new IllegalArgumentException("학교 게시물 목록을 읽을 수 없습니다.");
-        if (kind == Kind.NOTICE) entries = noticePages(page, entries, null);
+        if (onScreen) entries = boardPages(page, entries, null);
+        int warningsBefore = warnings.size();
         int year = today().getYear();
         timing.accept("  " + kind.label + " 목록 읽기", System.nanoTime() - start);
+        Map<String, List<String>> datesByUrl = Map.of();
+        if (kind == Kind.ASSIGNMENT) {
+            long detailStart = System.nanoTime();
+            datesByUrl = assignmentDates(page, entries);
+            timing.accept("  과제 제출·게시 시각", System.nanoTime() - detailStart);
+        }
         Set<String> noticeKeys = new HashSet<>();
         for (ListEntry entry : entries) {
             String title = entry.title().strip();
-            if (title.isEmpty()) continue;
+            if (title.isEmpty()) throw new IllegalArgumentException("게시물 제목을 확인할 수 없습니다.");
             String link = detailUrl(entry.action(), kind);
             String key = link == null || kind == Kind.EXAM ? title : URI.create(link).getQuery();
             if (kind == Kind.NOTICE) {
@@ -591,7 +656,8 @@ final class SchoolSync {
                 if (!noticeKeys.add(key)) continue;
             }
             String url = reference(link == null ? listUrl : link, course.id());
-            LocalDateTime due = kind == Kind.NOTICE ? null : lastDate(entry.deadline());
+            var times = kind == Kind.NOTICE ? List.<LocalDateTime>of() : dates(entry.deadline());
+            LocalDateTime due = times.isEmpty() ? null : times.get(times.size() - 1);
             LocalDateTime posted = postedTime(entry.posted(), year);
             State state = kind == Kind.ASSIGNMENT ? submission(entry.submission()) : State.UNKNOWN;
             LocalDateTime submitted = null;
@@ -620,12 +686,11 @@ final class SchoolSync {
                 }
             }
             if (kind == Kind.EXAM) {
-                var times = dates(entry.deadline());
                 if (times.size() >= 2) exam = new ExamInfo(times.get(0), null);
             } else if (kind == Kind.ASSIGNMENT) {
                 long detailStart = System.nanoTime();
                 try {
-                    List<String> fields = link == null ? List.of() : assignmentDates(page, link);
+                    List<String> fields = link == null ? List.of() : datesByUrl.getOrDefault(link, List.of());
                     if (!fields.isEmpty()) {
                         if (posted == null) posted = postedTime(fields.get(0), year);
                         submitted = lastDate(fields.get(1));
@@ -637,10 +702,9 @@ final class SchoolSync {
                         url = reference(page.url(), course.id());
                         String query = URI.create(page.url()).getQuery();
                         if (link == null && query != null && !query.isBlank()) key = query;
-                        var content = detailText(page);
+                        var content = SchoolPost.read(page);
                         if (posted == null) posted = postedTime(content.posted(), year);
-                        var stamp = SUBMITTED_DATE.matcher(content.screen());
-                        if (stamp.find()) submitted = lastDate(stamp.group(1));
+                        submitted = content.submittedAt();
                     }
                     if (submitted != null) state = State.SUBMITTED;
                 } catch (SchoolBrowser.RequestLimited | SchoolBrowser.SessionExpired stop) {
@@ -654,6 +718,7 @@ final class SchoolSync {
             activities.add(new Item(id(course.id(), kind, key), course.id(), kind, title, due, state,
                     submitted, null, "", url, now(), null, null, posted, exam, noticeExam));
         }
+        if (warnings.size() == warningsBefore) completeBoards.add(new Board(course.id(), kind));
     }
 
     private static final String NOTICE_TEXT = """
@@ -667,10 +732,7 @@ final class SchoolSync {
             }
             """;
 
-    @SuppressWarnings("unchecked")
-    private static List<String> assignmentDates(Page page, String url) {
-        // The school sends these two fields before any chart or attachment scripts run.
-        List<String> fields = (List<String>) readBoardHtml(page, url, """
+    private static final String ASSIGNMENT_DATES = """
                 doc => {
                   const field = (cells, label) => [...cells].find(cell => label.test(cell.textContent.replace(/\\s/g, '')))
                     ?.nextElementSibling?.textContent.trim();
@@ -679,90 +741,65 @@ final class SchoolSync {
                   if (posted == null || !report) return null;
                   return [posted, field(report.querySelectorAll('th'), /^제출(일시|일자|시간)$/) || ''];
                 }
-                """);
-        return fields == null ? List.of() : fields;
+                """;
+
+    private static final String FETCH_BOARD = """
+                async (url, extract, options = {}) => {
+                  try {
+                    const res = await fetch(url, {...options, signal: AbortSignal.timeout(13000)});
+                    if (res.status === 429 || (res.status === 503 && res.headers.has('Retry-After'))) return 'limited';
+                    if (!res.ok || res.redirected) return null;
+                    const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+                    return extract(doc);
+                  } catch { return null; }
+                }
+                """;
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, List<String>> assignmentDates(Page page, List<ListEntry> entries) {
+        var urls = entries.stream().map(entry -> detailUrl(entry.action(), Kind.ASSIGNMENT))
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        var result = new java.util.HashMap<String, List<String>>();
+        // Only read within the selected course; switching courses changes the server session.
+        final int maxConcurrent = 4;
+        for (int i = 0; i < urls.size(); i += maxConcurrent) {
+            var batch = urls.subList(i, Math.min(i + maxConcurrent, urls.size()));
+            List<?> fields;
+            try {
+                fields = (List<?>) page.evaluate("urls => Promise.all(urls.map(url => (" + FETCH_BOARD
+                        + ")(url, " + ASSIGNMENT_DATES + ")))", batch);
+            } catch (PlaywrightException unavailable) {
+                // The caller can still recover missing dates from the original assignment pages.
+                break;
+            }
+            if (fields.contains("limited")) throw new SchoolBrowser.RequestLimited();
+            for (int j = 0; j < batch.size(); j++) {
+                if (fields.get(j) instanceof List<?> dates) result.put(batch.get(j), (List<String>) dates);
+            }
+        }
+        return result;
     }
 
     private static Object readBoardHtml(Page page, String url, String extract) {
         if (url == null) return page.evaluate("() => (" + extract + ")(document)");
-        Object result = page.evaluate("""
-                async url => {
-                  try {
-                    const res = await fetch(url, {signal: AbortSignal.timeout(13000)});
-                    if (res.status === 429 || (res.status === 503 && res.headers.has('Retry-After'))) return 'limited';
-                    if (!res.ok || res.redirected) return null;
-                    const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-                    return (%s)(doc);
-                  } catch { return null; }
-                }
-                """.formatted(extract), url);
+        Object result = page.evaluate("url => (" + FETCH_BOARD + ")(url, " + extract + ")", url);
         if ("limited".equals(result)) throw new SchoolBrowser.RequestLimited();
         return result;
     }
 
-    static Item readAssignment(SchoolBrowser browser, Item item) {
+    static Item readDetail(SchoolBrowser browser, Item item) {
         openOriginal(browser.page, item);
-        return assignmentDetail(browser.page, item);
+        return SchoolPost.item(browser.page, item);
     }
 
-    static Item assignmentDetail(Page page, Item item) {
-        Locator chart = page.locator("#contents #chart1-div");
-        if (chart.count() > 0) {
-            try {
-                chart.locator(".c3-chart-text .c3-texts-data1 > text").first().waitFor(
-                        new Locator.WaitForOptions().setState(WaitForSelectorState.ATTACHED).setTimeout(1_200));
-            } catch (TimeoutError unavailable) {
-                // The school can publish summary scores without a rendered distribution.
-            }
-        }
-        var content = detailText(page);
-        var submittedDate = SUBMITTED_DATE.matcher(content.screen());
-        var submitted = submittedDate.find() ? lastDate(submittedDate.group(1)) : null;
-        var posted = item.postedAt() != null ? item.postedAt() : postedTime(content.posted(), today().getYear());
-        return new Item(item.id(), item.courseId(), Kind.ASSIGNMENT, item.title(), item.due(),
-                submitted != null ? State.SUBMITTED : item.state(), submitted, null, content.description(),
-                reference(page.url(), item.courseId()), now(), content.statistics(), content.formattedBody(), posted);
-    }
-
-    static Item readNotice(SchoolBrowser browser, Item notice) {
-        Page page = browser.page;
-        openOriginal(page, notice);
-        return openedNotice(notice, reference(page.url(), notice.courseId()), detailText(page));
-    }
-
-    static Item readExam(SchoolBrowser browser, Item exam) {
-        Page page = browser.page;
-        openOriginal(page, exam);
-        String url = reference(page.url(), exam.courseId());
-        @SuppressWarnings("unchecked")
-        var fields = (Map<String, String>) page.locator("#contents th").evaluateAll("""
-                cells => Object.fromEntries(cells.filter(cell => cell.getClientRects().length &&
-                  ['시작시간', '종료시간', '점수공개'].includes(cell.innerText.replace(/\\s/g, '')))
-                  .map(cell => [cell.innerText.replace(/\\s/g, ''), cell.nextElementSibling?.innerText.trim() || '']))
-                """);
-        LocalDateTime startsAt = lastDate(fields.getOrDefault("시작시간", ""));
-        if (startsAt == null && exam.exam() != null) startsAt = exam.exam().startsAt();
-        LocalDateTime endsAt = lastDate(fields.getOrDefault("종료시간", ""));
-        DetailText content = detailText(page);
-        return new Item(exam.id(), exam.courseId(), Kind.EXAM, exam.title(), endsAt == null ? exam.due() : endsAt,
-                exam.state(), null, null, content.body(), url, now(), null, content.formattedBody(), exam.postedAt(),
-                new ExamInfo(startsAt, fields.getOrDefault("점수공개", "")));
-    }
-
-    private static Item openedNotice(Item notice, String url, DetailText content) {
-        String title = content.title().isBlank() ? notice.title() : content.title();
-        LocalDateTime posted = notice.postedAt() != null ? notice.postedAt() : postedTime(content.posted(), today().getYear());
-        ExamNotice schedule = ExamNotice.find(title, content.body(), posted == null ? today() : posted.toLocalDate());
-        return new Item(notice.id(), notice.courseId(), Kind.NOTICE, title, notice.due(), notice.state(),
-                null, null, content.description(), url, now(), null, content.formattedBody(), posted, null, schedule);
-    }
+    private static final String BOARD_TITLE = ".subjt_top, .site-link > div:first-child:not(.subjt_bottom)";
 
     private static Locator workRows(Page page) {
         return page.locator("#contents table.bbslist tbody tr").filter(new Locator.FilterOptions()
-                .setHas(page.locator(".subjt_top")));
+                .setHas(page.locator(BOARD_TITLE)));
     }
 
-    private static List<ListEntry> noticePages(Page page, List<ListEntry> first, String stopAtTitle) {
+    private static List<ListEntry> boardPages(Page page, List<ListEntry> first, String stopAtTitle) {
         Locator controls = page.locator("#contents [onclick*='listPage(']:visible, #contents a[href*='listPage(']:visible");
         if (controls.count() == 0) return first;
         var result = new ArrayList<>(first);
@@ -780,6 +817,7 @@ final class SchoolSync {
             int index = -1;
             for (int i = 0; i < pages.size(); i++) {
                 int number = pages.get(i).intValue();
+                if (number <= 0) throw new IllegalArgumentException("게시물 페이지 번호를 확인할 수 없습니다.");
                 if (number > current && number < next) { next = number; index = i; }
             }
             if (index < 0) return result;
@@ -788,35 +826,82 @@ final class SchoolSync {
             controls.nth(index).click();
             page.waitForCondition(() -> table.count() > 0 && !table.innerText().equals(previous) && workRows(page).count() > 0);
             List<ListEntry> rows = listEntries(page, null);
-            if (rows == null) throw new IllegalArgumentException("다음 공지 페이지를 읽을 수 없습니다.");
+            if (rows == null) throw new IllegalArgumentException("다음 게시물 페이지를 읽을 수 없습니다.");
             result.addAll(rows);
             current = next;
         }
+    }
+
+    private static final String LIST_ROWS = """
+                (doc, fragment = false) => {
+                  const table = doc.querySelector(fragment ? 'table.bbslist' : '#contents table.bbslist');
+                  if (!table) return null;
+                  const headers = table.tHead?.rows[0]?.cells || table.rows[0]?.cells || [];
+                  const postedColumn = [...headers].findIndex(cell =>
+                    /^(공개|게시|등록|작성)(일|일시|일자|시간)$/.test(cell.innerText.replace(/\\s/g, '')));
+                  if (doc !== document && doc.querySelector('[onclick*="listPage("], [href*="listPage("]')) return null;
+                  const rows = [...table.querySelectorAll('tbody tr')].filter(row => row.querySelector('td'));
+                  const title = row => row.querySelector('%s');
+                  if (!rows.length) return null;
+                  if (rows.length === 1 && rows[0].cells.length === 1 && !title(rows[0])
+                      && /(?:없습니다|없음)[.]?$/.test(rows[0].textContent.trim())) return [];
+                  if (rows.some(row => !title(row))) return null;
+                  return rows.map(row => {
+                    const cells = row.querySelectorAll('td');
+                    const link = row.querySelector('.site-link');
+                    return [title(row).innerText, cells[cells.length - 1]?.innerText ?? '',
+                      cells[4]?.querySelector('img[alt]')?.getAttribute('alt') ?? '',
+                      link?.closest('[onclick]')?.getAttribute('onclick') ?? '', cells[postedColumn]?.innerText ?? ''];
+                  });
+                }
+                """.formatted(BOARD_TITLE);
+
+    @SuppressWarnings("unchecked")
+    static Map<Kind, List<ListEntry>> calendarBoards(Page page, String course, String form) {
+        if (form == null) return Map.of();
+        // These boards share the active classroom and the school's first-page search form.
+        // Paginated notices and unfamiliar layouts still use the regular menu and pagination.
+        List<?> boards;
+        try {
+            boards = (List<?>) page.evaluate("""
+                    async ([course, form]) => {
+                      const params = new URLSearchParams(form);
+                      if (params.get('ky') !== course || !params.get('ud') || params.get('SCH_VALUE') !== ''
+                          || !['', '1'].includes(params.get('start')) || params.get('display') !== '1') return [];
+                      const fetchBoard = %s;
+                      const rows = %s;
+                      return Promise.all(['test', 'notice'].map(section => {
+                        const link = document.querySelector('#menu_' + section);
+                        const path = '/ilos/st/course/' + section + '_list_form.acl';
+                        if (link?.getAttribute('href') !== path || !link.getClientRects().length) return null;
+                        if (section === 'test') return fetchBoard(path, rows);
+                        return fetchBoard('/ilos/st/course/notice_list.acl', doc => rows(doc, true), {method:'POST', headers:{'X-Requested-With':'XMLHttpRequest'}, body:params});
+                      }));
+                    }
+                    """.formatted(FETCH_BOARD, LIST_ROWS), List.of(course, form));
+        } catch (PlaywrightException unavailable) {
+            return Map.of();
+        }
+        if (boards.contains("limited")) throw new SchoolBrowser.RequestLimited();
+        var result = new java.util.EnumMap<Kind, List<ListEntry>>(Kind.class);
+        for (int i = 0; i < boards.size(); i++) {
+            if (boards.get(i) instanceof List<?> rows) {
+                result.put(i == 0 ? Kind.EXAM : Kind.NOTICE, toListEntries((List<List<String>>) rows));
+            }
+        }
+        return result;
     }
 
     @SuppressWarnings("unchecked")
     private static List<ListEntry> listEntries(Page page, String url) {
         if (url == null) page.locator("#contents table.bbslist").first().waitFor(
                 new Locator.WaitForOptions().setState(WaitForSelectorState.ATTACHED));
-        var entries = (List<List<String>>) readBoardHtml(page, url, """
-                doc => {
-                  const table = doc.querySelector('#contents table.bbslist');
-                  if (!table) return null;
-                  const headers = table.tHead?.rows[0]?.cells || table.rows[0]?.cells || [];
-                  const postedColumn = [...headers].findIndex(cell =>
-                    /^(공개|게시|등록|작성)(일|일시|일자|시간)$/.test(cell.innerText.replace(/\\s/g, '')));
-                  const rows = [...table.querySelectorAll('tbody tr')].filter(row => row.querySelector('.subjt_top'));
-                  if (!rows.length && doc !== document && !table.textContent.includes('없')) return null;
-                  return rows.map(row => {
-                    const cells = row.querySelectorAll('td');
-                    const link = row.querySelector('.site-link');
-                    return [row.querySelector('.subjt_top').innerText, cells[cells.length - 1]?.innerText ?? '',
-                      cells[4]?.querySelector('img[alt]')?.getAttribute('alt') ?? '',
-                      link?.closest('[onclick]')?.getAttribute('onclick') ?? '', cells[postedColumn]?.innerText ?? ''];
-                  });
-                }
-                """);
+        var entries = (List<List<String>>) readBoardHtml(page, url, LIST_ROWS);
         if (entries == null) return null;
+        return toListEntries(entries);
+    }
+
+    private static List<ListEntry> toListEntries(List<List<String>> entries) {
         return entries.stream().map(row -> new ListEntry(row.get(0), row.get(1), row.get(2), row.get(3), row.get(4))).toList();
     }
 
@@ -834,118 +919,6 @@ final class SchoolSync {
             default -> "";
         };
         return expected.equals(detail.group(3)) ? ECLASS + detail.group(2) : null;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static DetailText detailText(Page page) {
-        var content = (List<String>) page.locator("#contents").evaluate("""
-                root => {
-                  const visible = node => node && node.getClientRects().length && getComputedStyle(node).visibility === 'visible';
-                  const editor = [...root.querySelectorAll('td.textviewer')].find(visible);
-                  const area = [...root.querySelectorAll('.bbs_content, .view_content, .bbsContent, .view_con, .board-view-content')].find(visible)
-                    || [...root.querySelectorAll('th')].find(e =>
-                      ['내용', '시험안내', '시험설명'].includes(e.innerText.replace(/\\s/g, '')))?.nextElementSibling;
-
-                  const report = root.querySelector('#submit_div');
-                  const evaluation = report && [...report.querySelectorAll('h4')]
-                    .find(e => visible(e) && e.innerText.trim() === '평가')?.nextElementSibling;
-                  function evaluationValue(key) {
-                    const row = evaluation?.rows && [...evaluation.rows].find(row => row.cells[0]?.innerText.trim() === key);
-                    return row?.cells[1]?.innerText.trim() || '';
-                  }
-                  const score = evaluationValue('평가점수');
-                  const feedback = evaluationValue('평가의견');
-                  const chart = report?.querySelector('#chartWrap');
-                  const info = visible(chart) ? chart.querySelector('.info-div') : null;
-                  const participation = info?.querySelector(':scope > div')?.innerText.trim() || '';
-                  const rows = info?.querySelector('table')?.rows;
-                  const summary = rows?.length >= 2 ? [...rows[0].cells].flatMap((cell, index) => {
-                    const value = rows[1].cells[index]?.innerText.trim();
-                    return value ? [{label: cell.innerText.trim(), value}] : [];
-                  }) : [];
-                  const svg = visible(chart) ? chart.querySelector('#chart1-div svg') : null;
-                  const values = selector => svg ? [...svg.querySelectorAll(selector)].map(node => node.textContent.trim()) : [];
-                  const points = values('.c3-axis.c3-axis-x .tick > text');
-                  const students = values('.c3-chart-text .c3-texts-data1 > text');
-                  const rates = values('.c3-chart-text .c3-texts-data2 > text');
-                  const distribution = points.length === students.length && points.length === rates.length
-                    ? points.flatMap((point, index) => point && students[index] && rates[index]
-                      ? [{score: point, students: students[index], rate: rates[index]}] : []) : [];
-                  const statistics = score || feedback || participation || summary.length || distribution.length
-                    ? JSON.stringify({score, feedback, participation, summary, distribution}) : '';
-
-                  const article = editor || area;
-                  const original = article?.innerText || '';
-                  let body = original;
-                  let formattedBody = '';
-                  if (article?.querySelector('p,table')) {
-                    // innerText adds a blank line for P even when the editor sets both margins to zero.
-                    const copy = document.createElement('div');
-                    copy.style.cssText = 'position:fixed;left:-100000px;top:0;pointer-events:none';
-                    copy.style.whiteSpace = getComputedStyle(article).whiteSpace;
-                    function append(parent, node) {
-                      if (node.nodeType === Node.TEXT_NODE) { parent.append(node.data); return; }
-                      if (node.nodeType !== Node.ELEMENT_NODE) return;
-                      const css = getComputedStyle(node);
-                      if (css.display === 'none' || css.visibility === 'hidden' || /^(SCRIPT|STYLE|IFRAME|OBJECT)$/.test(node.tagName)) return;
-                      const tag = node.tagName === 'HR' ? 'br' : /^(BR|TABLE|THEAD|TBODY|TFOOT|TR|TH|TD|CAPTION)$/.test(node.tagName) ? node.tagName
-                        : node.tagName === 'P' && (parseFloat(css.marginTop) || parseFloat(css.marginBottom)) ? 'p'
-                        : /^(block|list-item|flex|grid|flow-root)$/.test(css.display) ? 'div' : 'span';
-                      const child = document.createElement(tag);
-                      child.style.whiteSpace = css.whiteSpace;
-                      if (node.tagName === 'TD' || node.tagName === 'TH') { child.colSpan = node.colSpan; child.rowSpan = node.rowSpan; }
-                      parent.append(child);
-                      for (const next of node.childNodes) append(child, next);
-                    }
-                    for (const node of article.childNodes) append(copy, node);
-                    // A lone BR fills one editor line. innerText counts it twice inside a block.
-                    for (const br of copy.querySelectorAll('div > br:only-child, p > br:only-child')) {
-                      if (!br.parentElement.textContent.trim()) br.replaceWith('\\u00a0');
-                    }
-                    const lines = node => node.innerText.replace(/^[\\t \\u00a0]+$/gm, '');
-                    document.body.append(copy);
-                    try {
-                      body = lines(copy);
-                      const tables = [...copy.querySelectorAll('table')].filter(t => !t.parentElement.closest('table'));
-                      if (tables.length) {
-                        const marker = crypto.randomUUID();
-                        const values = tables.map(table => {
-                          const rows = [...table.rows].map((row, i) => [...row.cells].map(cell => ({
-                            text: lines(cell), columns: cell.colSpan, header: cell.tagName === 'TH' || i === 0,
-                            rows: Math.min(cell.rowSpan || row.parentElement.rows.length - row.sectionRowIndex, table.rows.length - i)
-                          })));
-                          const caption = table.caption?.innerText || '';
-                          const slot = document.createElement('div');
-                          slot.textContent = marker;
-                          table.replaceWith(slot);
-                          return {table: {caption, rows}};
-                        });
-                        const blocks = [];
-                        lines(copy).split(marker).forEach((part, i) => {
-                          if (i > 0) part = part.replace(/^\\n/, '');
-                          if (i < values.length) part = part.replace(/\\n$/, '');
-                          if (part) blocks.push({text: part});
-                          if (i < values.length) blocks.push(values[i]);
-                        });
-                        formattedBody = JSON.stringify({blocks});
-                      }
-                    } finally { copy.remove(); }
-                  }
-                  const posted = [...root.querySelectorAll('th')].find(cell =>
-                    /^(공개|게시|등록|작성)(일|일시|일자|시간)$/.test(cell.innerText.trim()) && visible(cell))
-                    ?.nextElementSibling?.innerText || '';
-                  const title = root.querySelector('td.impt-wrap')?.innerText.trim() || '';
-                  const screen = root.innerText;
-                  const chrome = s => s.split(/\\n(?:과제제출|목록)\\s*\\n/, 1)[0]
-                    .replace(/^.*(?:조회\\s*[:：]?\\s*\\d+|작성자|조회수|학습하기).*$/gm, '');
-                  const start = !area && original ? screen.lastIndexOf(original) : -1;
-                  const detail = start >= 0 ? chrome(screen.slice(0, start)) + body + chrome(screen.slice(start + original.length))
-                    : article ? body : chrome(screen);
-                  return [screen, body, detail.replace(/^\\n+|\\n+$/g, '').slice(0, 12000), statistics, formattedBody, posted, title];
-                }
-                """);
-        return new DetailText(content.get(0), content.get(1), content.get(2),
-                AssignmentStats.fromJson(content.get(3)), PostBody.fromJson(content.get(4)), content.get(5), content.get(6));
     }
 
     static String onlineCounts(String text) {
@@ -1026,7 +999,7 @@ final class SchoolSync {
         return second < 60 ? posted.withSecond(second) : null;
     }
 
-    private static String reference(String url, String course) {
+    static String reference(String url, String course) {
         return url.contains("KJKEY=") ? url : url + (url.contains("?") ? "&" : "?") + "KJKEY=" + course;
     }
 

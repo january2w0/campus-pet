@@ -20,11 +20,13 @@ final class CalendarPage extends JPanel {
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyy년 M월");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("M월 d일");
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm");
+    private static final int AGENDA_WIDTH = 278;
     private final Dashboard dashboard;
     private final JLabel title = label("", 21, Font.BOLD, INK);
     private final JPanel summary = section(new BorderLayout(), 0);
     private final JPanel dates = new JPanel(monthGrid(6));
-    private final JPanel agenda = stack();
+    private final JPanel agenda;
+    private final int agendaTextWidth;
     private final JButton addSchedule;
     private AcademicStore.Snapshot data;
     private LocalDate selected = today();
@@ -38,7 +40,7 @@ final class CalendarPage extends JPanel {
     CalendarPage(Dashboard dashboard) {
         super(new BorderLayout(0, GUTTER));
         this.dashboard = dashboard;
-        addSchedule = button("일정 추가", null, ButtonVariant.SECONDARY, () -> editSchedule(null));
+        addSchedule = primary("일정 추가", () -> editSchedule(null));
         setOpaque(false);
         dates.setOpaque(false);
         dates.setBorder(BorderFactory.createMatteBorder(1, 1, 0, 1, LINE));
@@ -71,9 +73,22 @@ final class CalendarPage extends JPanel {
         JPanel pane = section(new BorderLayout(0, 12), 0);
         pane.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 1, 0, 0, LINE),
                 new EmptyBorder(INSET, INSET, INSET, INSET)));
-        pane.setPreferredSize(new Dimension(278, 0));
+        pane.setPreferredSize(new Dimension(AGENDA_WIDTH, 0));
         pane.add(bar(label("일정", 15, MEDIUM, INK), addSchedule), BorderLayout.NORTH);
-        pane.add(scroll(agenda), BorderLayout.CENTER);
+        JScrollPane agendaScroll = scroll(null);
+        Insets padding = pane.getInsets();
+        agendaTextWidth = AGENDA_WIDTH - padding.left - padding.right
+                - agendaScroll.getVerticalScrollBar().getPreferredSize().width;
+        agenda = new JPanel() {
+            @Override public Dimension getPreferredSize() {
+                return new Dimension(agendaTextWidth, super.getPreferredSize().height);
+            }
+        };
+        agenda.setOpaque(false);
+        agenda.setLayout(new BoxLayout(agenda, BoxLayout.Y_AXIS));
+        agendaScroll.setViewportView(agenda);
+        agendaScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        pane.add(agendaScroll, BorderLayout.CENTER);
         columns.add(pane, BorderLayout.EAST);
         add(columns, BorderLayout.CENTER);
     }
@@ -85,8 +100,13 @@ final class CalendarPage extends JPanel {
     }
 
     void editSchedule(Item current) {
-        if (data == null || data.courses().isEmpty()) return;
-        Item item = EntryForms.schedule(dashboard, data.courses(), selected, current);
+        if (data == null) return;
+        var courses = new java.util.ArrayList<>(data.courses());
+        if (current != null && data.archivedCourses().containsKey(current.courseId())) {
+            courses.add(data.archivedCourses().get(current.courseId()));
+        }
+        if (courses.isEmpty()) return;
+        Item item = EntryForms.schedule(dashboard, courses, selected, current);
         if (item != null) dashboard.saveSchedule(item, () -> select(item.due().toLocalDate()));
     }
 
@@ -201,23 +221,14 @@ final class CalendarPage extends JPanel {
                 int width = panel.getWidth() - inside.left - inside.right;
                 int height = panel.getHeight() - inside.top - inside.bottom;
                 int rowCount = getRows();
-                int[] preferred = new int[rowCount];
-                for (int i = 0; i < panel.getComponentCount(); i++) {
-                    preferred[i / 7] = Math.max(preferred[i / 7], panel.getComponent(i).getPreferredSize().height);
-                }
-                int required = java.util.Arrays.stream(preferred).sum();
-                int y = 0;
-                int used = 0;
                 for (int i = 0; i < panel.getComponentCount(); i++) {
                     int row = i / 7;
                     int column = i % 7;
                     int x = width * column / 7;
-                    if (column == 0) used += preferred[row];
-                    int bottom = required == 0 ? height * (row + 1) / rowCount
-                            : required <= height ? used + (height - required) * (row + 1) / rowCount : height * used / required;
+                    int y = height * row / rowCount;
+                    int bottom = height * (row + 1) / rowCount;
                     panel.getComponent(i).setBounds(inside.left + x, inside.top + y,
                             width * (column + 1) / 7 - x, bottom - y);
-                    if (column == 6) y = bottom;
                 }
             }
         };
@@ -229,7 +240,7 @@ final class CalendarPage extends JPanel {
         boolean todayCell = day.equals(today());
         JButton button = button("", () -> select(day));
         button.setLayout(new BorderLayout());
-        button.setPreferredSize(new Dimension(75, Math.max(42, 25 + items.size() * 16)));
+        button.setPreferredSize(new Dimension(75, 42));
         button.setBackground(active ? PALE_BLUE : inMonth ? SURFACE : CANVAS);
         int separator = day.getDayOfWeek() == DayOfWeek.SUNDAY ? 0 : 1;
         button.setBorder(BorderFactory.createCompoundBorder(
@@ -241,7 +252,16 @@ final class CalendarPage extends JPanel {
         button.add(label(Integer.toString(day.getDayOfMonth()), 12,
                 todayCell ? Font.BOLD : active ? MEDIUM : Font.PLAIN, ink), BorderLayout.NORTH);
         if (!items.isEmpty()) {
-            JPanel lines = section(new GridLayout(0, 1, 0, 1), 0);
+            JPanel lines = section(new GridLayout(0, 1) {
+                @Override public void layoutContainer(Container panel) {
+                    int y = 0;
+                    for (Component line : panel.getComponents()) {
+                        int height = line.getPreferredSize().height;
+                        line.setBounds(0, y, panel.getWidth(), y + height <= panel.getHeight() ? height : 0);
+                        y += height + 1;
+                    }
+                }
+            }, 0);
             StringBuilder tooltip = new StringBuilder("<html>");
             for (Item item : items) {
                 String course = data.courseName(item.courseId()).replaceFirst("\\s+\\(\\d+\\)$", "");
@@ -253,9 +273,7 @@ final class CalendarPage extends JPanel {
                 lines.add(event);
                 tooltip.append(escape(course + " · " + item.kind() + " · " + item.title())).append("<br>");
             }
-            JPanel clipped = section(new BorderLayout(), 0);
-            clipped.add(lines, BorderLayout.NORTH);
-            button.add(clipped, BorderLayout.CENTER);
+            button.add(lines, BorderLayout.CENTER);
             button.setToolTipText(tooltip.append("</html>").toString());
         }
         button.getAccessibleContext().setAccessibleName((todayCell ? "오늘 " : "") + day + " 일정 " + items.size() + "건");
@@ -271,21 +289,31 @@ final class CalendarPage extends JPanel {
         card.setAlignmentX(Component.LEFT_ALIGNMENT);
         card.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 0, 1, 0, LINE), new EmptyBorder(8, 0, 8, 0)));
-        JPanel text = section(new GridLayout(3, 1, 0, 2), 0);
+        JPanel text = stack();
         text.add(label((item.calendarDay().format(DAY) + " " + timeLabel(item)).stripTrailing(), 11, Font.PLAIN, MUTED));
-        JLabel title = label(item.title(), 13, MEDIUM, INK);
-        title.putClientProperty("html.disable", true);
-        title.setToolTipText(item.title());
-        text.add(title);
-        text.add(label(data.courseName(item.courseId()), 11, Font.PLAIN, MUTED));
+        text.add(Box.createVerticalStrut(2));
+        text.add(agendaText(item.title(), 13, MEDIUM, INK));
+        text.add(Box.createVerticalStrut(2));
+        text.add(agendaText(data.courseName(item.courseId()), 11, Font.PLAIN, MUTED));
         card.add(text, BorderLayout.NORTH);
 
         String stateText = item.noticeExam() != null ? "시험 공지" : item.isPersonalSchedule() ? "직접 추가 · " + item.kind().label
                 : item.kind() == Kind.EXAM ? "시험" : item.displayState().label;
         JLabel state = statusLabel(stateText,
                 item.kind() == Kind.EXAM || item.noticeExam() != null ? GOLD : item.displayState() == State.SUBMITTED ? GREEN : MUTED);
-        card.add(bar(state, button("상세", Glyph.NORTH_EAST, () -> dashboard.showItem(item))), BorderLayout.SOUTH);
+        card.add(bar(state, button("상세", () -> dashboard.showItem(item))), BorderLayout.SOUTH);
         card.setMaximumSize(new Dimension(Integer.MAX_VALUE, card.getPreferredSize().height));
         return card;
+    }
+
+    private JTextArea agendaText(String value, int size, int weight, Color color) {
+        JTextArea text = prose(value, 0, 0);
+        text.setFont(type(size, weight));
+        text.setForeground(color);
+        text.setSize(agendaTextWidth, Short.MAX_VALUE);
+        Dimension preferred = text.getPreferredSize();
+        text.setPreferredSize(new Dimension(agendaTextWidth, preferred.height));
+        text.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return text;
     }
 }

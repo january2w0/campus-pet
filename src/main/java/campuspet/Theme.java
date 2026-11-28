@@ -17,8 +17,12 @@ import java.awt.event.MouseEvent;
 import java.awt.geom.Path2D;
 import java.awt.geom.RoundRectangle2D;
 import java.io.IOException;
+import java.util.Objects;
 
 final class Theme {
+    static final ImageIcon APP_LOGO = new ImageIcon(Theme.class.getResource("icons/campuspet-planner.png"));
+    static final ImageIcon COMPACT_LOGO = new ImageIcon(Theme.class.getResource("icons/campuspet-face.png"));
+    static final int COMPACT_LOGO_MAX = 64;
     static final int GUTTER = 16;
     static final int INSET = 16;
     static final int FRAME = 28;
@@ -164,6 +168,7 @@ final class Theme {
         DESTRUCTIVE("#FCEEEF", "#A13239", "#F8DFE2", "#F3D1D5", false);
 
         private final String style;
+        private final String menuStyle;
 
         ButtonVariant(String background, String foreground, String hover, String pressed, boolean outlined) {
             style = """
@@ -176,6 +181,8 @@ final class Theme {
                     default.borderColor: #D9E0EA; default.focusedBorderColor: #D9E0EA;
                     default.hoverBorderColor: #D9E0EA; default.pressedBorderColor: #D9E0EA
                     """.formatted(background, foreground, hover, pressed, outlined ? 1 : 0);
+            menuStyle = "foreground: %1$s; selectionForeground: %1$s; selectionBackground: %2$s; selectionArc: %3$d"
+                    .formatted(foreground, hover, RADIUS);
         }
     }
 
@@ -196,6 +203,32 @@ final class Theme {
         button.setIconTextGap(6);
         if (action != null) button.addActionListener(event -> action.run());
         return button;
+    }
+
+    static JMenuItem menuItem(String name, Glyph icon, ButtonVariant variant, Runnable action) {
+        JMenuItem item = new JMenuItem(name, icon);
+        item.putClientProperty(FlatClientProperties.STYLE, variant.menuStyle);
+        item.setFont(type(13, MEDIUM));
+        item.setIconTextGap(6);
+        item.setDisabledIcon(icon);
+        item.setCursor(HAND);
+        item.addActionListener(event -> action.run());
+        return item;
+    }
+
+    static JCheckBox checkBox(String text) {
+        JCheckBox box = new JCheckBox(text) {
+            @Override protected void paintComponent(Graphics graphics) {
+                super.paintComponent(graphics);
+                paintKeyboardFocus(this, graphics);
+            }
+        };
+        keyboardFocusIndicator(box);
+        box.setCursor(HAND);
+        box.setBorder(new EmptyBorder(3, 0, 5, 0));
+        box.putClientProperty(FlatClientProperties.STYLE,
+                "icon.focusWidth: 0; icon.borderWidth: 1; icon.selectedBorderWidth: 1; icon.disabledSelectedBorderWidth: 1");
+        return box;
     }
 
     private static void keyboardFocusIndicator(AbstractButton button) {
@@ -253,6 +286,19 @@ final class Theme {
         prose.setCaretPosition(0);
         prose.setCursor(TEXT);
         return prose;
+    }
+
+    static void coursePicker(JComboBox<?> picker, int minWidth, int maxWidth) {
+        var renderer = new DefaultListCellRenderer();
+        renderer.putClientProperty("html.disable", true);
+        picker.setRenderer(renderer);
+        int width = Math.max(minWidth, Math.min(maxWidth, picker.getPreferredSize().width));
+        picker.setMinimumSize(new Dimension(minWidth, CONTROL));
+        picker.setPreferredSize(new Dimension(width, CONTROL));
+        picker.setMaximumSize(new Dimension(maxWidth, CONTROL));
+        picker.setCursor(HAND);
+        picker.setToolTipText(Objects.toString(picker.getSelectedItem(), null));
+        picker.addActionListener(event -> picker.setToolTipText(Objects.toString(picker.getSelectedItem(), null)));
     }
 
     static JButton iconButton(Glyph icon, String accessibleName, Runnable action) {
@@ -448,7 +494,7 @@ final class Theme {
     }
 
     enum Glyph implements Icon {
-        CAMPUS, CALENDAR, ATTENDANCE, VIDEO, NOTICE, PET, EXIT, LEFT, RIGHT, NORTH_EAST, ACCOUNT, REFRESH;
+        CALENDAR, ATTENDANCE, VIDEO, NOTICE, PET, EXIT, LEFT, RIGHT, ACCOUNT, REFRESH;
 
         @Override public int getIconWidth() { return 18; }
         @Override public int getIconHeight() { return 18; }
@@ -457,15 +503,10 @@ final class Theme {
         public void paintIcon(Component component, Graphics graphic, int x, int y) {
             Graphics2D pen = (Graphics2D) graphic.create(x, y, 18, 18);
             pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            pen.setColor(component.getForeground());
+            pen.setColor(component.isEnabled() ? component.getForeground() : MUTED);
             pen.setStroke(new BasicStroke(1.9f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
             pen.scale(0.75, 0.75);
             switch (this) {
-                case CAMPUS -> {
-                    poly(pen, 4, 15, 4, 5, 9, 9, 15, 9, 20, 5, 20, 15, 16, 20, 8, 20, 4, 15);
-                    pen.drawLine(8, 13, 8, 14);
-                    pen.drawLine(16, 13, 16, 14);
-                }
                 // Navigation silhouettes adapted from Lucide. See campuspet/icons/LICENSE.txt.
                 case CALENDAR -> {
                     pen.drawRoundRect(3, 4, 18, 18, 4, 4);
@@ -533,10 +574,6 @@ final class Theme {
                 }
                 case LEFT -> poly(pen, 15, 18, 9, 12, 15, 6);
                 case RIGHT -> poly(pen, 9, 18, 15, 12, 9, 6);
-                case NORTH_EAST -> {
-                    poly(pen, 7, 7, 17, 7, 17, 17);
-                    pen.drawLine(7, 17, 17, 7);
-                }
                 case ACCOUNT -> {
                     pen.drawOval(7, 3, 10, 10);
                     pen.drawArc(4, 13, 16, 16, 0, 180);
