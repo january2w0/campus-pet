@@ -12,6 +12,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.List;
 
+/** 점수별 인원은 막대로, 분포율은 별도 눈금의 선으로 표시한다. */
 final class ScoreDistributionChart extends JPanel {
     private static final int LEFT = 35;
     private static final int RIGHT = 46;
@@ -28,9 +29,11 @@ final class ScoreDistributionChart extends JPanel {
     private record Bucket(AssignmentStats.ScoreGroup group, int count, double percentage) {}
 
     ScoreDistributionChart(List<AssignmentStats.ScoreGroup> groups) {
+        // 인원 수가 잘못된 구간은 제외한다. 비율이 없는 구간도 인원 값이 있으면 남긴다.
         buckets = groups.stream().map(group -> new Bucket(group, studentCount(group.students()), percentage(group.rate())))
                 .filter(bucket -> bucket.count() >= 0).toList();
         int maximum = buckets.stream().mapToInt(Bucket::count).max().orElse(0);
+        // 관측된 최대 인원을 덮는 눈금을 계산해 작은 데이터에도 0~1 단위 축을 그릴 수 있게 한다.
         countStep = Math.max(1, (maximum + 3L) / 4);
         countLimit = Math.max(1, (maximum + countStep - 1) / countStep) * countStep;
         setPreferredSize(new Dimension(Math.max(465, buckets.size() * 24 + LEFT + RIGHT), 218));
@@ -62,6 +65,7 @@ final class ScoreDistributionChart extends JPanel {
         return index < 0 ? null : bucketLabel(buckets.get(index).group());
     }
 
+    /** 마우스 위치를 그래프의 점수 구간으로 바꾼다. 바깥 영역은 선택에서 제외한다. */
     private int bucketAt(MouseEvent mouse) {
         int width = getWidth() - LEFT - RIGHT;
         int x = mouse.getX() - LEFT;
@@ -92,6 +96,7 @@ final class ScoreDistributionChart extends JPanel {
             pen.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             pen.setFont(Theme.type(11, Font.PLAIN));
             legend(pen);
+            // 눈금과 막대는 인원 축을, 오른쪽 퍼센트 값과 분포선은 0~100% 축을 공유한다.
             for (long count = 0; count <= countLimit; count += countStep) {
                 int y = floor - (int) Math.round((double) count * height / countLimit);
                 pen.setColor(Theme.LINE);
@@ -107,6 +112,7 @@ final class ScoreDistributionChart extends JPanel {
             int barWidth = Math.min(31, Math.max(3, (int) (0.64 * width / buckets.size())));
             int labelWidth = buckets.stream().mapToInt(bucket -> pen.getFontMetrics().stringWidth(bucket.group().score()))
                     .max().orElse(0) + 5;
+            // 점수 구간이 많을 때 일부 축 라벨만 그려 글자가 겹치지 않도록 한다.
             int labelStep = Math.max(1, (labelWidth * buckets.size() + width - 1) / width);
             for (int index = 0; index < buckets.size(); index++) {
                 Bucket bucket = buckets.get(index);
@@ -130,6 +136,7 @@ final class ScoreDistributionChart extends JPanel {
         }
     }
 
+    /** 마우스가 있는 구간의 원본 인원과 분포율을 그래프 안에서 읽을 수 있게 표시한다. */
     private void paintTooltip(Graphics2D pen, int width, int floor, int height) {
         Bucket bucket = buckets.get(hoveredBucket);
         String text = bucketLabel(bucket.group());
@@ -165,6 +172,7 @@ final class ScoreDistributionChart extends JPanel {
         pen.drawString("분포율", LEFT + 89, 28);
     }
 
+    /** 분포율을 확인할 수 없는 구간에서 선을 끊어 잘못된 연결을 그리지 않는다. */
     private void drawRates(Graphics2D pen, int width, int floor, int height) {
         int beforeX = -1;
         int beforeY = -1;

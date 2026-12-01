@@ -11,20 +11,23 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 import static campuspet.AcademicData.*;
-import static campuspet.SchoolSync.lastDate;
-import static campuspet.SchoolSync.postedTime;
+import static campuspet.SchoolBoards.lastDateTime;
+import static campuspet.SchoolBoards.parsePostedAt;
 
+/** 원본 상세 화면에서 읽은 본문과 평가·표 정보를 앱 상세 화면에서 사용하는 형태로 정리한다. */
 record SchoolPost(String screen, String body, String description, AssignmentStats statistics,
                   PostBody formattedBody, String posted, String title) {
     private static final Pattern SUBMITTED_DATE = Pattern.compile("제출\\s*(?:일시|일자|시간)\\s*[:：]?\\s*(20\\d{2}[^\\r\\n]{0,32})");
 
+    /** 목록에 없는 제출 시각을 상세 화면의 텍스트에서 확인한다. */
     LocalDateTime submittedAt() {
         var stamp = SUBMITTED_DATE.matcher(screen);
-        return stamp.find() ? lastDate(stamp.group(1)) : null;
+        return stamp.find() ? lastDateTime(stamp.group(1)) : null;
     }
 
+    /** 목록과 같은 게시물 ID를 사용해 종류에 맞는 상세 필드를 채운다. */
     static Item item(Page page, Item item) {
-        String url = SchoolSync.reference(page.url(), item.courseId());
+        String url = SchoolSync.courseReference(page.url(), item.courseId());
         return switch (item.kind()) {
             case ASSIGNMENT -> assignment(page, item, url);
             case EXAM -> exam(page, item, url);
@@ -33,6 +36,7 @@ record SchoolPost(String screen, String body, String description, AssignmentStat
         };
     }
 
+    /** 과제 본문과 제출일, 평가를 읽는다. 분포 그래프가 늦게 나타날 경우 잠시 기다린다. */
     private static Item assignment(Page page, Item item, String url) {
         Locator chart = page.locator("#contents #chart1-div");
         if (chart.count() > 0) {
@@ -45,12 +49,13 @@ record SchoolPost(String screen, String body, String description, AssignmentStat
         }
         var content = read(page);
         var submitted = content.submittedAt();
-        var posted = item.postedAt() != null ? item.postedAt() : postedTime(content.posted(), today().getYear());
+        var posted = item.postedAt() != null ? item.postedAt() : parsePostedAt(content.posted(), today().getYear());
         return new Item(item.id(), item.courseId(), Kind.ASSIGNMENT, item.title(), item.due(),
                 submitted != null ? State.SUBMITTED : item.state(), submitted, null, content.description(),
                 url, now(), content.statistics(), content.formattedBody(), posted);
     }
 
+    /** 시험의 시작·종료와 점수 공개를 읽고, 누락된 시각은 목록 값을 사용한다. */
     private static Item exam(Page page, Item exam, String url) {
         @SuppressWarnings("unchecked")
         var fields = (Map<String, String>) page.locator("#contents th").evaluateAll("""
@@ -58,25 +63,27 @@ record SchoolPost(String screen, String body, String description, AssignmentStat
                   ['시작시간', '종료시간', '점수공개'].includes(cell.innerText.replace(/\\s/g, '')))
                   .map(cell => [cell.innerText.replace(/\\s/g, ''), cell.nextElementSibling?.innerText.trim() || '']))
                 """);
-        LocalDateTime startsAt = lastDate(fields.getOrDefault("시작시간", ""));
+        LocalDateTime startsAt = lastDateTime(fields.getOrDefault("시작시간", ""));
         if (startsAt == null && exam.exam() != null) startsAt = exam.exam().startsAt();
-        LocalDateTime endsAt = lastDate(fields.getOrDefault("종료시간", ""));
+        LocalDateTime endsAt = lastDateTime(fields.getOrDefault("종료시간", ""));
         var content = read(page);
         return new Item(exam.id(), exam.courseId(), Kind.EXAM, exam.title(), endsAt == null ? exam.due() : endsAt,
                 exam.state(), null, null, content.body(), url, now(), null, content.formattedBody(), exam.postedAt(),
                 new ExamInfo(startsAt, fields.getOrDefault("점수공개", "")));
     }
 
+    /** 공지 상세의 제목과 본문으로 실제 시험 일정을 다시 해석한다. */
     private static Item notice(Page page, Item notice, String url) {
         var content = read(page);
         String title = content.title().isBlank() ? notice.title() : content.title();
-        LocalDateTime posted = notice.postedAt() != null ? notice.postedAt() : postedTime(content.posted(), today().getYear());
+        LocalDateTime posted = notice.postedAt() != null ? notice.postedAt() : parsePostedAt(content.posted(), today().getYear());
         ExamNotice schedule = ExamNotice.find(title, content.body(), posted == null ? today() : posted.toLocalDate());
         return new Item(notice.id(), notice.courseId(), Kind.NOTICE, title, notice.due(), notice.state(),
                 null, null, content.description(), url, now(), null, content.formattedBody(), posted, null, schedule);
     }
 
     @SuppressWarnings("unchecked")
+    /** 브라우저에서 표시되는 본문과 표를 읽어 들여쓰기와 단락 구분을 보존한다. */
     static SchoolPost read(Page page) {
         var content = (List<String>) page.locator("#contents").evaluate("""
                 root => {

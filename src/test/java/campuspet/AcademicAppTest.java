@@ -32,6 +32,7 @@ import javax.swing.JComponent;
 import static campuspet.AcademicData.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+/** 학교 응답 해석, DB 반영, Swing 상호작용을 검증하는 회귀 테스트다. */
 class AcademicAppTest {
     @Test
     void keepsCourseNamesAndSectionsOnOneLine() {
@@ -87,6 +88,7 @@ class AcademicAppTest {
     }
 
     @Test
+    /** 게시판 조회 실패와 글 삭제를 구별하고, 과목이 빠져도 개인 일정을 보존하는지 확인한다. */
     void reconcilesOnlyCompleteBoardsAndKeepsPersonalSchedulesAcrossEnrollmentChanges() throws Exception {
         var store = new AcademicStore(temp.resolve("refresh.db"));
         var java = new Course("java", "자바", null, null, null, null, null, "");
@@ -144,13 +146,13 @@ class AcademicAppTest {
     @Test
     void usesOnlyMatchingSchoolDetailLinks() {
         assertEquals("https://eclass.tukorea.ac.kr/ilos/st/course/notice_view_form.acl?ARTL_NUM=123",
-                SchoolSync.detailUrl("pageMove('/ilos/st/course/notice_view_form.acl?ARTL_NUM=123'); return false;", Kind.NOTICE));
-        assertNull(SchoolSync.detailUrl("pageMove('/ilos/st/course/report_view_form.acl?ARTL_NUM=123');", Kind.NOTICE));
-        assertNull(SchoolSync.detailUrl("pageMove('//example.org/ilos/st/course/notice_view_form.acl?x=1');", Kind.NOTICE));
-        assertNull(SchoolSync.detailUrl("openNotice(123)", Kind.NOTICE));
+                SchoolBoards.detailUrl("pageMove('/ilos/st/course/notice_view_form.acl?ARTL_NUM=123'); return false;", Kind.NOTICE));
+        assertNull(SchoolBoards.detailUrl("pageMove('/ilos/st/course/report_view_form.acl?ARTL_NUM=123');", Kind.NOTICE));
+        assertNull(SchoolBoards.detailUrl("pageMove('//example.org/ilos/st/course/notice_view_form.acl?x=1');", Kind.NOTICE));
+        assertNull(SchoolBoards.detailUrl("openNotice(123)", Kind.NOTICE));
         assertEquals("https://eclass.tukorea.ac.kr/ilos/st/course/test_view_form.acl?exam_setup_seq=2&start=&display=",
-                SchoolSync.detailUrl("location.href='/ilos/st/course/test_view_form.acl?exam_setup_seq=2&start=&display='", Kind.EXAM));
-        assertNull(SchoolSync.detailUrl("location.href='/ilos/st/course/test_start_form.acl?exam_setup_seq=2'", Kind.EXAM));
+                SchoolBoards.detailUrl("location.href='/ilos/st/course/test_view_form.acl?exam_setup_seq=2&start=&display='", Kind.EXAM));
+        assertNull(SchoolBoards.detailUrl("location.href='/ilos/st/course/test_start_form.acl?exam_setup_seq=2'", Kind.EXAM));
     }
 
     @Test
@@ -189,6 +191,44 @@ class AcademicAppTest {
 
     @Test
     @EnabledOnOs(OS.WINDOWS)
+    /** 서버 오류와 타임아웃, 요청 제한을 실제 로그인 화면으로의 이동과 구분하는지 확인한다. */
+    void distinguishesSchoolErrorsFromAnExplicitLoginRequest() {
+        try (var browser = new campuspet.school.SchoolBrowser(null)) {
+            var page = browser.page;
+            String login = "https://ksc.tukorea.ac.kr/sso/login_stand.jsp";
+            var response = new java.util.concurrent.atomic.AtomicInteger(503);
+            page.route(campuspet.school.SchoolBrowser.ECLASS + "/**", route -> {
+                var data = new com.microsoft.playwright.Route.FulfillOptions().setContentType("text/html");
+                if (!route.request().url().contains("/sso/")) {
+                    route.fulfill(data.setBody("<p>e-Class</p>"));
+                } else if (response.get() == 302) {
+                    route.fulfill(data.setStatus(302).setHeaders(Map.of("Location", login)));
+                } else if (response.get() == 0) {
+                    route.abort("timedout");
+                } else {
+                    route.fulfill(data.setStatus(response.get()).setBody("<p>School unavailable</p>"));
+                }
+            });
+            page.route(login, route -> route.fulfill(new com.microsoft.playwright.Route.FulfillOptions()
+                    .setContentType("text/html").setBody("<input id='internalId'><input type='password'>")));
+
+            var unavailable = assertThrows(campuspet.school.SchoolBrowser.ClassHomeUnavailable.class, browser::openClassHome);
+            assertTrue(unavailable.getMessage().contains("503"));
+            page.navigate("about:blank");
+            response.set(429);
+            assertThrows(campuspet.school.SchoolBrowser.RequestLimited.class, browser::openClassHome);
+            page.navigate("about:blank");
+            response.set(302);
+            assertThrows(campuspet.school.SchoolBrowser.SessionExpired.class, browser::openClassHome);
+            page.navigate("about:blank");
+            response.set(0);
+            assertThrows(campuspet.school.SchoolBrowser.ClassHomeUnavailable.class, browser::openClassHome);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    /** 시험·공지 첫 페이지 동시 조회는 같은 과목에서만 사용하고, 페이지가 더 있으면 일반 조회로 돌아간다. */
     void calendarBoardShortcutRespectsCoursePaginationAndSchoolLimits() {
         try (var browser = new campuspet.school.SchoolBrowser(null)) {
             var page = browser.page;
@@ -212,13 +252,13 @@ class AcademicAppTest {
                 route.fulfill(response);
             });
             page.navigate(origin + "/course");
-            assertTrue(SchoolSync.calendarBoards(page, "course-b", form).isEmpty());
+            assertTrue(SchoolBoards.prefetchCalendarBoards(page, "course-b", form).isEmpty());
             assertEquals(0, noticeRequests.get());
-            var boards = SchoolSync.calendarBoards(page, "course-a", form);
+            var boards = SchoolBoards.prefetchCalendarBoards(page, "course-a", form);
             assertEquals(java.util.Set.of(Kind.EXAM), boards.keySet());
             assertTrue(boards.get(Kind.EXAM).isEmpty());
             assertThrows(campuspet.school.SchoolBrowser.RequestLimited.class,
-                    () -> SchoolSync.calendarBoards(page, "course-a", form));
+                    () -> SchoolBoards.prefetchCalendarBoards(page, "course-a", form));
         }
     }
 
@@ -253,14 +293,81 @@ class AcademicAppTest {
                             ? "<a id='menu_test' href='/ilos/st/course/test_list_form.acl'>시험</a>" : body.get())));
             page.navigate("https://example.invalid/home");
             String form = "ky=course&ud=current&SCH_VALUE=&start=1&display=1";
-            assertEquals(1, SchoolSync.calendarBoards(page, "course", form).get(Kind.EXAM).size());
+            assertEquals(1, SchoolBoards.prefetchCalendarBoards(page, "course", form).get(Kind.EXAM).size());
             body.set("<main id='contents'><table class='bbslist'><tr><td>제목 없음</td><td>정보</td></tr></table></main>");
-            assertFalse(SchoolSync.calendarBoards(page, "course", form).containsKey(Kind.EXAM));
+            assertFalse(SchoolBoards.prefetchCalendarBoards(page, "course", form).containsKey(Kind.EXAM));
         }
     }
 
     @Test
     @EnabledOnOs(OS.WINDOWS)
+    void readsEveryPublishedVideoWeekBeforeReplacingTheCourseList() {
+        try (var browser = new campuspet.school.SchoolBrowser(null)) {
+            var page = browser.page;
+            String origin = campuspet.school.SchoolBrowser.ECLASS;
+            String initial = """
+                    <main id="contents">
+                      <button id="week-4" class="wb-on wb-choice">4주</button>
+                      <button id="week-11" class="wb-on">11주</button>
+                      <button id="week-13" class="wb-on">13주</button>
+                      <div id="lecture_form">
+                        <div class="lecture-box">
+                          <span onclick="viewGo('4', '1', '202612062359')">완료 영상</span> 100%
+                        </div>
+                      </div>
+                    </main>
+                    <script>
+                      document.querySelectorAll('.wb-on').forEach(tab => tab.onclick = async () => {
+                        document.querySelector('.wb-choice').classList.remove('wb-choice');
+                        tab.classList.add('wb-choice');
+                        const result = await fetch('online_list.acl', {method: 'POST', body: tab.id.slice(5)});
+                        document.querySelector('#lecture_form').innerHTML = await result.text();
+                      });
+                    </script>
+                    """;
+            var failLastWeek = new java.util.concurrent.atomic.AtomicBoolean();
+            page.route(origin + "/ilos/st/course/**", route -> {
+                var response = new com.microsoft.playwright.Route.FulfillOptions().setContentType("text/html; charset=utf-8");
+                if (route.request().url().endsWith("/online_list.acl")) {
+                    String week = route.request().postData();
+                    if (week.equals("13") && failLastWeek.get()) {
+                        route.fulfill(response.setStatus(503).setBody("Unavailable"));
+                    } else {
+                        route.fulfill(response.setBody("""
+                                <div class="lecture-box">
+                                  <span onclick="viewGo('%s', '1', '202612062359')">남은 영상</span> 0%%
+                                </div>
+                                """.formatted(week)));
+                    }
+                } else {
+                    route.fulfill(response.setBody(initial));
+                }
+            });
+            var videos = new java.util.ArrayList<Item>();
+            var completed = new java.util.HashSet<SchoolSync.Board>();
+            var course = new SchoolSync.CourseEntry("java", "자바");
+            String list = origin + "/ilos/st/course/online_list_form.acl";
+            page.navigate(list);
+            SchoolSync.readVideos(page, course, videos, new java.util.HashSet<>(), completed);
+            assertEquals(List.of("4주차 · 완료 영상", "11주차 · 남은 영상", "13주차 · 남은 영상"),
+                    videos.stream().map(Item::title).toList());
+            assertEquals(List.of(100, 0, 0), videos.stream().map(Item::progress).toList());
+            assertEquals(Set.of(new SchoolSync.Board("java", Kind.VIDEO)), completed);
+
+            failLastWeek.set(true);
+            completed.clear();
+            videos.clear();
+            page.navigate(list);
+            assertThrows(IllegalArgumentException.class,
+                    () -> SchoolSync.readVideos(page, course, videos, new java.util.HashSet<>(), completed));
+            assertEquals(2, videos.size());
+            assertTrue(completed.isEmpty());
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    /** 코드 블록과 표가 섞인 본문에서 들여쓰기와 줄 구분을 유지하는지 확인한다. */
     void keepsEditorLineBreaksAndIndentation() {
         try (var browser = new campuspet.school.SchoolBrowser(null)) {
             var page = browser.page;
@@ -303,7 +410,7 @@ class AcademicAppTest {
         var effective = saved.courses().get(0).withAttendanceRules(saved.attendanceRules().get(course.id()));
         var summary = summarize(effective, saved.electronic().get(course.id()));
         assertEquals(new BigDecimal("18.0"), summary.score());
-        assertEquals(7, summary.untilF());
+        assertEquals(6, summary.untilF());
         var cleared = new AttendanceRules(null, null, null, new BigDecimal("0.5"), BigDecimal.ZERO);
         assertThrows(IllegalStateException.class, () -> store.saveAttendanceRules(course.id(), cleared, "other-account"));
         store.saveAttendanceRules(course.id(), cleared, "account");
@@ -312,6 +419,7 @@ class AcademicAppTest {
     }
 
     @Test
+    /** 계정별 파일이 구분되며 기존 형식의 DB도 같은 계정에서 다시 쓸 수 있는지 확인한다. */
     void isolatesSchoolRecordsByAccountAndReopensLegacyRecords() throws Exception {
         Path file = temp.resolve("accounts.db");
         var preferences = new AcademicStore(file);
@@ -447,6 +555,7 @@ class AcademicAppTest {
         });
     }
 
+    /** 마우스 클릭, 키보드 이동, 팝업에서 돌아오는 포커스를 각각 재현해 경계 픽셀을 비교한다. */
     private static void assertKeyboardFocusKeepsBorder(AbstractButton button) {
         button.getModel().setRollover(false);
         int restingEdge = buttonEdge(button);
@@ -589,13 +698,27 @@ class AcademicAppTest {
     }
 
     @Test
+    void usesTheSameConvertedAbsencesForDisplayAndFailingGradeThreshold() {
+        var course = new Course("course", "과목", 45, new BigDecimal("20"), new BigDecimal("2"),
+                new BigDecimal("0.5"), BigDecimal.ONE, "");
+        assertEquals(8, summarize(course, new AttendanceTotals(30, 2, 0, 4)).untilF());
+        assertEquals(7, summarize(course, new AttendanceTotals(30, 3, 0, 4)).untilF());
+        assertEquals(7, summarize(course, new AttendanceTotals(30, 5, 0, 4)).untilF());
+        var mixed = summarize(course, new AttendanceTotals(30, 5, 1, 4));
+        assertEquals(6, mixed.absencesForF());
+        assertEquals(6, mixed.untilF());
+        assertEquals(new BigDecimal("8.5"), mixed.score());
+        assertEquals(0, summarize(course, new AttendanceTotals(30, 1, 2, 11)).untilF());
+    }
+
+    @Test
     void readsSchoolDateSubmissionAndPlanSeparately() {
         assertEquals(LocalDateTime.of(2026, 12, 7, 23, 59),
-                SchoolSync.lastDate("2026.12.01 오전 12:00 ~ 2026.12.07 오후 11:59"));
-        assertEquals(LocalDateTime.of(2026, 12, 7, 0, 0), SchoolSync.lastDate("2026.12.07 오전 12:00"));
-        assertEquals(State.SUBMITTED, SchoolSync.submission("제출"));
-        assertEquals(State.NOT_SUBMITTED, SchoolSync.submission("미제출"));
-        assertEquals(State.UNKNOWN, SchoolSync.submission("진행중"));
+                SchoolBoards.lastDateTime("2026.12.01 오전 12:00 ~ 2026.12.07 오후 11:59"));
+        assertEquals(LocalDateTime.of(2026, 12, 7, 0, 0), SchoolBoards.lastDateTime("2026.12.07 오전 12:00"));
+        assertEquals(State.SUBMITTED, SchoolBoards.parseSubmissionState("제출"));
+        assertEquals(State.NOT_SUBMITTED, SchoolBoards.parseSubmissionState("미제출"));
+        assertEquals(State.UNKNOWN, SchoolBoards.parseSubmissionState("진행중"));
         assertEquals(new BigDecimal("6"), SchoolSync.points("수시(10%), 출석(6%), 발표(10%)"));
         assertEquals(new BigDecimal("0.5"), SchoolSync.perPeriodDeduction("결석 1교시당 0.5점 감점", Mark.ABSENT));
         assertNull(SchoolSync.perPeriodDeduction("결석 1회당 0.5점 감점", Mark.ABSENT));
@@ -607,11 +730,11 @@ class AcademicAppTest {
 
     @Test
     void readsPortalPublicationTimesIncludingShortDatesAndSeconds() {
-        assertEquals(LocalDateTime.of(2026, 11, 17, 11, 28), SchoolSync.postedTime("11.17 오전 11:28", 2026));
+        assertEquals(LocalDateTime.of(2026, 11, 17, 11, 28), SchoolBoards.parsePostedAt("11.17 오전 11:28", 2026));
         assertEquals(LocalDateTime.of(2025, 12, 11, 16, 13, 43),
-                SchoolSync.postedTime("2025.12.11 오후 4:13:43", 2026));
-        assertNull(SchoolSync.postedTime("11.31 오후 4:13", 2026));
-        assertNull(SchoolSync.postedTime("12.01 오후 1:00 ~ 12.08 오후 11:59", 2026));
+                SchoolBoards.parsePostedAt("2025.12.11 오후 4:13:43", 2026));
+        assertNull(SchoolBoards.parsePostedAt("11.31 오후 4:13", 2026));
+        assertNull(SchoolBoards.parsePostedAt("12.01 오후 1:00 ~ 12.08 오후 11:59", 2026));
     }
 
     @Test
@@ -675,6 +798,7 @@ class AcademicAppTest {
     }
 
     @Test
+    /** 과제 목록의 새 제출 상태를 반영하면서 이미 받은 본문을 유지하는지 확인한다. */
     void calendarSummaryUpdatesSubmissionWithoutErasingTheOpenedAssignment() throws Exception {
         var store = new AcademicStore(temp.resolve("assignment-detail.db"));
         var due = LocalDateTime.of(2026, 12, 7, 23, 59);
@@ -881,6 +1005,7 @@ class AcademicAppTest {
 
     @Test
     @EnabledOnOs(OS.WINDOWS)
+    /** DPAPI로 연결을 복원할 수 있고, 로그아웃에 쓰는 삭제가 이전 형식의 파일까지 지우는지 확인한다. */
     void restoresEncryptedSchoolSessionAndRemovesSavedLoginOnLogout() throws Exception {
         Path database = temp.resolve("test.db");
         var login = new SavedSchoolLogin(database);

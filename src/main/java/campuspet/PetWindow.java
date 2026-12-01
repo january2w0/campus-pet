@@ -6,6 +6,7 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 
+/** 기본 캐릭터나 사용자가 고른 사진을 데스크톱 위에 표시하는 플로팅 창이다. */
 final class PetWindow extends JWindow {
     static final int MIN_SIZE = 48;
     static final int DEFAULT_SIZE = 82;
@@ -57,6 +58,7 @@ final class PetWindow extends JWindow {
         face.addMouseMotionListener(dragging);
     }
 
+    /** 미세한 포인터 이동은 클릭으로 처리한다. 드래그한 뒤에는 창을 화면 경계 안에 두고 위치를 저장한다. */
     private MouseAdapter mouseActions(CampusPet app) {
         return new MouseAdapter() {
             private Point start;
@@ -98,6 +100,7 @@ final class PetWindow extends JWindow {
         };
     }
 
+    /** 로그인된 동안 펫 설정에 접근할 수 있는 팝업을 연다. */
     private void popup(MouseEvent event, CampusPet app) {
         if (!app.hasSchoolSession()) return;
         JPopupMenu menu = new JPopupMenu();
@@ -112,6 +115,7 @@ final class PetWindow extends JWindow {
 
     BufferedImage photo() { return photo; }
 
+    /** 크기를 바꿀 때 현재 중앙 좌표를 기준으로 새 위치를 계산하고 모니터 경계 안으로 맞춘다. */
     void resizeTo(int size) {
         size = Math.max(MIN_SIZE, Math.min(MAX_SIZE, size));
         Rectangle previous = getBounds();
@@ -131,6 +135,7 @@ final class PetWindow extends JWindow {
         face.repaint();
     }
 
+    /** 저장 위치가 연결된 모니터에 있으면 복원하고, 없으면 기본 화면에서 위치를 정한다. */
     void place(Integer x, Integer y) {
         GraphicsConfiguration configuration = x == null || y == null ? null : screenAt(x, y);
         if (configuration != null) {
@@ -149,6 +154,7 @@ final class PetWindow extends JWindow {
         return null;
     }
 
+    /** 작업표시줄을 제외한 모니터 영역으로 위치를 제한한다. */
     private void placeInside(GraphicsConfiguration screen, int x, int y) {
         Rectangle area = screen.getBounds();
         Insets insets = Toolkit.getDefaultToolkit().getScreenInsets(screen);
@@ -156,6 +162,7 @@ final class PetWindow extends JWindow {
                 Math.max(area.y + insets.top, Math.min(y, area.y + area.height - insets.bottom - getHeight())));
     }
 
+    /** 펫과 설정 미리보기에서 같은 방법으로 이미지를 지정 영역에 맞춰 그린다. */
     static void drawAvatar(Graphics2D pen, BufferedImage photo, int x, int y, int size) {
         ImageIcon defaultIcon = size <= Theme.COMPACT_LOGO_MAX ? Theme.COMPACT_LOGO : Theme.APP_LOGO;
         Image image = photo != null ? photo : defaultIcon.getImage();

@@ -16,6 +16,7 @@ import java.util.stream.Collectors;
 import static campuspet.AcademicData.*;
 import static campuspet.Theme.*;
 
+/** 학교 일정과 개인 일정을 월간 격자 및 선택한 날짜의 목록으로 표시한다. */
 final class CalendarPage extends JPanel {
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyy년 M월");
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("M월 d일");
@@ -93,15 +94,18 @@ final class CalendarPage extends JPanel {
         add(columns, BorderLayout.CENTER);
     }
 
+    /** 데이터가 갱신돼도 보고 있던 달과 선택한 날짜를 기준으로 화면을 다시 그린다. */
     void setData(AcademicStore.Snapshot snapshot) {
         data = snapshot;
         addSchedule.setEnabled(data != null && !data.courses().isEmpty());
         render();
     }
 
+    /** 개인 일정 입력 창을 열고 저장이 끝나면 해당 일정의 날짜를 선택한다. */
     void editSchedule(Item current) {
         if (data == null) return;
         var courses = new java.util.ArrayList<>(data.courses());
+        // 수강 목록에서 빠진 과목에 연결한 개인 일정도 기존 과목을 선택한 상태로 수정할 수 있다.
         if (current != null && data.archivedCourses().containsKey(current.courseId())) {
             courses.add(data.archivedCourses().get(current.courseId()));
         }
@@ -110,11 +114,13 @@ final class CalendarPage extends JPanel {
         if (item != null) dashboard.saveSchedule(item, () -> select(item.due().toLocalDate()));
     }
 
+    /** 이전·다음 달에 같은 날짜가 없으면 말일을 선택한다. */
     private void navigate(int amount) {
         YearMonth next = month.plusMonths(amount);
         select(next.atDay(Math.min(selected.getDayOfMonth(), next.lengthOfMonth())));
     }
 
+    /** 연속으로 들어오는 터치패드 이벤트를 한 번의 제스처로 처리해 여러 달이 넘어가는 것을 막는다. */
     private void moveByWheel(MouseWheelEvent event) {
         if (event.getWhen() - lastWheel > 160) {
             wheelDistance = 0;
@@ -135,6 +141,7 @@ final class CalendarPage extends JPanel {
         render();
     }
 
+    /** 선택한 달의 요약, 날짜 격자와 오른쪽 일정 목록을 같은 저장 데이터에서 그린다. */
     private void render() {
         title.setText(month.format(MONTH));
         List<Item> records = data == null ? List.of() : data.items();
@@ -149,6 +156,7 @@ final class CalendarPage extends JPanel {
                 metric("남은 온라인 강의", videoCount, INK)));
         dates.removeAll();
         LocalDate first = month.atDay(1);
+        // 월요일을 첫 칸으로 두기 위해 1일 앞의 빈 칸과 그달에 필요한 주 수를 계산한다.
         int offset = first.getDayOfWeek().getValue() - 1;
         LocalDate start = first.minusDays(offset);
         int weeks = (offset + month.lengthOfMonth() + 6) / 7;
@@ -214,6 +222,7 @@ final class CalendarPage extends JPanel {
         return item.noticeExam() != null ? item.noticeExam().time() : item.due().format(TIME);
     }
 
+    /** 칸 경계를 전체 픽셀에 비례해 계산해 일곱 열이 격자 너비를 끝까지 채우도록 한다. */
     private static GridLayout monthGrid(int rows) {
         return new GridLayout(rows, 7) {
             @Override public void layoutContainer(Container panel) {
@@ -234,6 +243,7 @@ final class CalendarPage extends JPanel {
         };
     }
 
+    /** 날짜를 선택할 수 있게 만들고, 공간에 담기지 않은 일정은 툴팁에서 확인하게 한다. */
     private JButton dayCell(LocalDate day, List<Item> items) {
         boolean inMonth = YearMonth.from(day).equals(month);
         boolean active = day.equals(selected);
@@ -284,6 +294,7 @@ final class CalendarPage extends JPanel {
         return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
+    /** 선택한 날짜의 일정에 과목과 상태를 표시하고 상세 창을 연결한다. */
     private JPanel activityCard(Item item) {
         JPanel card = section(new BorderLayout(0, 5), 0);
         card.setAlignmentX(Component.LEFT_ALIGNMENT);

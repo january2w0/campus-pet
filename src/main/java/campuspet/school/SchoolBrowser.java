@@ -3,12 +3,12 @@ package campuspet.school;
 import com.microsoft.playwright.*;
 import com.microsoft.playwright.options.WaitUntilState;
 
-import java.net.URI;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
+/** PC의 Edge 또는 Chrome으로 학교 포털 인증과 e-Class 탐색을 수행하는 브라우저 연결이다. */
 public final class SchoolBrowser implements AutoCloseable {
     public static final String PORTAL = "https://portal.tukorea.ac.kr/";
     public static final String ECLASS = "https://eclass.tukorea.ac.kr";
@@ -26,12 +26,17 @@ public final class SchoolBrowser implements AutoCloseable {
         public SessionExpired(String detail) { super(detail); }
     }
 
+    public static final class ClassHomeUnavailable extends IllegalStateException {
+        private ClassHomeUnavailable(String detail) { super(detail); }
+    }
+
     public static final class RequestLimited extends IllegalStateException {
         public RequestLimited() { super("학교에서 요청을 제한했습니다. 잠시 뒤 다시 시도해 주세요."); }
     }
 
     public SchoolBrowser(String session) { this(session, false); }
 
+    /** 저장된 상태를 새 브라우저에 적용한다. 원본 보기에서는 브라우저 창을 표시한다. */
     public SchoolBrowser(String session, boolean visible) {
         playwright = Playwright.create(new Playwright.CreateOptions()
                 .setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
@@ -78,6 +83,7 @@ public final class SchoolBrowser implements AutoCloseable {
         return false;
     }
 
+    /** 학교 원본을 열기 위한 탭을 준비한다. 재사용할 수 있는 빈 탭을 우선한다. */
     public Page openTab() {
         Page target = context.pages().stream().filter(tab -> !tab.isClosed() && tab.url().equals("about:blank"))
                 .findFirst().orElseGet(context::newPage);
@@ -87,6 +93,7 @@ public final class SchoolBrowser implements AutoCloseable {
         return target;
     }
 
+    /** 공식 포털 입력란에 계정 정보를 넣고 포털 인증 완료를 확인한다. */
     public void signIn(String account, char[] password) {
         AtomicBoolean refused = new AtomicBoolean();
         java.util.function.Consumer<Dialog> loginDialog = dialog -> {
@@ -97,9 +104,8 @@ public final class SchoolBrowser implements AutoCloseable {
         String stage = "학교 포털을 여는 중";
         try {
             openLoginForm();
-            URI uri = URI.create(page.url());
-            if (!"https".equals(uri.getScheme()) || !"ksc.tukorea.ac.kr".equals(uri.getHost())
-                    || !uri.getPath().startsWith("/sso/login_stand.jsp")) {
+            // 학번이나 비밀번호를 채우기 전에 실제 공식 로그인 주소인지 확인한다.
+            if (!LOGIN.matcher(page.url()).matches()) {
                 throw new IllegalStateException("학교 포털 로그인 양식을 확인하지 못했습니다.");
             }
             stage = "공식 로그인 양식을 여는 중";
@@ -154,37 +160,59 @@ public final class SchoolBrowser implements AutoCloseable {
 
     public String accountName() { return accountName; }
 
+    /** e-Class 연결을 확인하고, 공식 로그인 입력 폼이 보일 때만 세션 만료로 분류한다. */
     public static void openClassHome(Page page) {
-        Locator authenticated = page.locator("a[href*='/ilos/lo/logout.acl']").first();
-        if (COURSE_HOME.equals(page.url()) && authenticated.count() > 0) return;
-        if (page.url().equals("about:blank") || page.url().startsWith(ECLASS + "/")) {
-            try {
-                navigate(page, COURSE_HOME);
-                if (authenticated.count() > 0) return;
-            } catch (PlaywrightException navigationChanged) {
-                // An expired or redirected course page falls back to the portal SSO flow.
-            }
-        }
-        navigate(page, ECLASS + "/ilos/sso/index.jsp");
+        Locator logout = page.locator("a[href*='/ilos/lo/logout.acl']").first();
         try {
-            authenticated.waitFor(new Locator.WaitForOptions().setTimeout(15_000));
-        } catch (PlaywrightException expired) {
-            throw new SessionExpired("e-Class 로그인을 확인할 수 없습니다. 학교 계정으로 다시 로그인해 주세요.");
+            if (COURSE_HOME.equals(page.url()) && authenticated(page, logout)) return;
+            if (page.url().equals("about:blank") || page.url().startsWith(ECLASS + "/")) {
+                try {
+                    Response home = navigate(page, COURSE_HOME);
+                    if ((home == null || home.ok()) && authenticated(page, logout)) return;
+                } catch (PlaywrightException navigationChanged) {
+                    // An expired or redirected course page falls back to the portal SSO flow.
+                }
+            }
+            Response response = navigate(page, ECLASS + "/ilos/sso/index.jsp");
+            if (response != null && response.status() >= 400) {
+                throw new ClassHomeUnavailable("e-Class에서 오류 응답을 보냈습니다 (HTTP " + response.status() + "). 잠시 후 다시 시도해 주세요.");
+            }
+            page.waitForCondition(() -> authenticated(page, logout) || loginRequired(page),
+                    new Page.WaitForConditionOptions().setTimeout(15_000));
+            if (authenticated(page, logout)) return;
+            if (loginRequired(page)) {
+                throw new SessionExpired("학교에서 로그인을 다시 요청했습니다. 학교 계정으로 로그인해 주세요.");
+            }
+        } catch (PlaywrightException unavailable) {
+            throw new ClassHomeUnavailable("e-Class의 응답을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.");
         }
+        throw new ClassHomeUnavailable("e-Class의 연결 상태를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.");
     }
 
-    public static void navigate(Page page, String url) {
-        navigate(page, url, null);
+    private static boolean authenticated(Page page, Locator logout) {
+        return page.url().startsWith(ECLASS + "/") && logout.count() > 0;
     }
 
-    public static void navigate(Page page, String url, String referer) {
+    private static boolean loginRequired(Page page) {
+        return LOGIN.matcher(page.url()).matches() && page.locator("#internalId:visible").first().isVisible()
+                && page.locator("input[type=password]:visible").first().isVisible();
+    }
+
+    public static Response navigate(Page page, String url) {
+        return navigate(page, url, null);
+    }
+
+    /** 페이지를 탐색하고 학교의 요청 제한을 일반 탐색 오류와 구별한다. */
+    public static Response navigate(Page page, String url, String referer) {
         var options = new Page.NavigateOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED);
         if (referer != null) options.setReferer(referer);
         Response response = page.navigate(url, options);
         if (response != null && (response.status() == 429
                 || response.status() == 503 && response.headerValue("Retry-After") != null)) throw new RequestLimited();
+        return response;
     }
 
+    /** 복원이나 원본 보기에 사용할 수 있는 브라우저 저장 상태를 읽는다. */
     public String session() { return context.storageState(); }
 
     @Override

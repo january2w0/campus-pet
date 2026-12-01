@@ -17,10 +17,12 @@ record ExamNotice(LocalDate day, String time) {
     private static final Pattern CLOCK = Pattern.compile("^\\s*(?:\\([월화수목금토일](?:요일)?\\)|[월화수목금토일]요일)?[\\s,]*(?:(오전|오후)\\s*)?(\\d{1,2})(?::(\\d{2})|시(?:\\s*(\\d{1,2})분)?)");
     private static final Pattern PERIOD = Pattern.compile("^\\s*(?:\\([월화수목금토일](?:요일)?\\)|[월화수목금토일]요일)?\\s*(\\d{1,2})\\s*교시");
 
+    /** 시험 제목이면서 성적 공개나 취소를 알리는 문구가 없는 글을 고른다. */
     static boolean candidate(String title) {
         return EXAM.matcher(title).find() && !RESULT.matcher(title).find();
     }
 
+    /** 본문에 명시된 시험 일정, 제목의 날짜, 본문의 유일한 날짜 순으로 해석한다. */
     static ExamNotice find(String title, String body, LocalDate posted) {
         if (!candidate(title)) return null;
         ExamNotice only = null;
@@ -28,6 +30,7 @@ record ExamNotice(LocalDate day, String time) {
         for (String line : body.replace('\u00a0', ' ').split("\\R")) {
             int change = line.indexOf("변경 후");
             if (change >= 0) line = "일정 " + line.substring(change);
+            // 변경 공지에서는 화살표 뒤 날짜를 사용한다. 제출·이의제기 기간은 시험일에서 제외한다.
             if (line.contains("→")) line = "일정 " + line.substring(line.lastIndexOf('→') + 1);
             if (OTHER_DATE.matcher(line).find()) continue;
             ExamNotice date = dateIn(line, posted);
@@ -46,6 +49,7 @@ record ExamNotice(LocalDate day, String time) {
         try {
             int month = Integer.parseInt(day.group(2));
             int year = day.group(1) == null ? posted.getYear() : Integer.parseInt(day.group(1));
+            // 12월 공지에서 연도 없이 1월을 안내하면 다음 해 일정으로 해석한다.
             if (day.group(1) == null && posted.getMonthValue() == 12 && month == 1) year++;
             LocalDate date = LocalDate.of(year, month, Integer.parseInt(day.group(3)));
             String rest = line.substring(day.end());
@@ -60,6 +64,7 @@ record ExamNotice(LocalDate day, String time) {
                 LocalTime time = LocalTime.of(hour, minute == null ? 0 : Integer.parseInt(minute));
                 return new ExamNotice(date, String.format(Locale.ROOT, "%02d:%02d", time.getHour(), time.getMinute()));
             }
+            // 학교가 시각 대신 교시를 적은 일정은 교시 표기를 남긴다.
             Matcher period = PERIOD.matcher(rest);
             return new ExamNotice(date, period.find() ? period.group(1) + "교시" : "");
         } catch (DateTimeException invalid) { return null; }
@@ -67,6 +72,7 @@ record ExamNotice(LocalDate day, String time) {
 
     String display() { return time.isEmpty() ? day.toString() : day + " " + time; }
 
+    /** SQLite에 저장한 날짜와 선택적 시각을 시험 일정으로 복원한다. */
     static ExamNotice stored(String value) {
         if (value == null) return null;
         String[] fields = value.split(" ", 2);

@@ -13,6 +13,7 @@ import java.util.function.IntConsumer;
 
 import static campuspet.Theme.*;
 
+/** 학사 목록에 공통으로 사용하는 읽기 전용 표다. 상세 링크와 진행률을 셀에서 표현한다. */
 final class DataTable extends JTable {
     record Progress(Integer percent) {}
 
@@ -50,6 +51,7 @@ final class DataTable extends JTable {
         heading.setBackground(CANVAS);
         heading.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 0, 1, 0, LINE), CELL_PADDING));
+        // JTable 렌더러는 여러 셀에서 재사용되므로 값마다 표시 상태를 새로 지정한다.
         getTableHeader().setDefaultRenderer((table, value, selected, focused, row, column) -> {
             heading.setText(value.toString());
             return heading;
@@ -60,6 +62,7 @@ final class DataTable extends JTable {
             private final JPanel badgeCell = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 8));
 
             {
+                // 학교 제목과 셀 값에 꺾쇠가 있어도 HTML 마크업으로 해석하지 않는다.
                 putClientProperty("html.disable", true);
                 badgeCell.setBorder(CELL_PADDING);
                 badgeCell.add(badge);
@@ -83,6 +86,7 @@ final class DataTable extends JTable {
                 return this;
             }
         });
+        // 행 전체에는 호버 배경을 입히고, 실제 제목 텍스트 위에서만 링크 커서를 사용한다.
         MouseAdapter hover = new MouseAdapter() {
             @Override public void mouseMoved(MouseEvent event) {
                 Point point = event.getPoint();
@@ -99,6 +103,7 @@ final class DataTable extends JTable {
         addMouseListener(hover);
         addMouseMotionListener(hover);
         if (open != null) {
+            // 마우스를 쓰지 않을 때는 선택한 행의 상세를 Enter로 열 수 있다.
             getInputMap().put(KeyStroke.getKeyStroke("ENTER"), "showDetails");
             getActionMap().put("showDetails", new AbstractAction() {
                 @Override public void actionPerformed(java.awt.event.ActionEvent event) {
@@ -109,6 +114,7 @@ final class DataTable extends JTable {
         }
     }
 
+    /** 호버가 바뀐 행만 다시 그려 표 전체를 계속 갱신하지 않는다. */
     private void highlight(int row, int title) {
         if (hoverRow == row && linkRow == title) return;
         int previous = hoverRow;
@@ -123,6 +129,7 @@ final class DataTable extends JTable {
         repaint(0, getCellRect(row, 0, true).y, getWidth(), getRowHeight(row));
     }
 
+    /** 열 너비에 맞춰 잘린 텍스트는 툴팁에서 전체 값을 읽을 수 있다. */
     @Override public String getToolTipText(MouseEvent event) {
         Point point = event.getPoint();
         int row = rowAtPoint(point);
@@ -133,6 +140,7 @@ final class DataTable extends JTable {
         return value == null || statusColor(value) != null ? null : value.toString();
     }
 
+    /** 제목 셀의 좌우 여백을 제외하고, 표시된 글자 범위에 마우스가 있는지 확인한다. */
     private int titleAt(Point point) {
         int row = rowAtPoint(point);
         if (row < 0 || columnAtPoint(point) != titleColumn) return -1;
@@ -172,6 +180,7 @@ final class DataTable extends JTable {
             add(amount, BorderLayout.EAST);
         }
 
+        /** 확인되지 않은 진도는 막대를 숨긴다. 진도 0%는 별도의 실제 값으로 표시한다. */
         Component render(Integer value, Color background) {
             percent = value;
             setBackground(background);

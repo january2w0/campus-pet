@@ -23,9 +23,11 @@ import java.util.Objects;
 
 import static campuspet.AcademicData.*;
 
+/** SQLite 스키마와 계정별 학사 기록, 개인 일정 및 펫 설정의 저장을 담당한다. */
 final class AcademicStore {
     record Pet(byte[] image, Integer x, Integer y, int size, boolean visible) {}
 
+    /** 화면 갱신에 쓰는 학사 자료의 묶음이다. 지난 과목도 개인 일정의 이름 표시용으로 보관한다. */
     record Snapshot(List<Course> courses, Map<String, Course> archivedCourses, List<Item> items,
                     Pet pet, Map<String, SchoolSync.OnlineAttendance> online,
                     Map<String, AttendanceTotals> electronic, Map<String, List<Lesson>> weekly,
@@ -39,6 +41,7 @@ final class AcademicStore {
             return items.stream().filter(current -> current.id().equals(item.id())).findFirst().orElse(item);
         }
 
+        /** 상세 한 건을 반영한다. 제목 또는 마감이 달라질 때만 다시 정렬한다. */
         Snapshot withUpdatedItem(Item updated) {
             var list = new ArrayList<>(items);
             for (int index = 0; index < list.size(); index++) {
@@ -57,6 +60,7 @@ final class AcademicStore {
 
     private final Path file;
 
+    /** DB를 생성하고, 이전 버전의 파일은 기존 값을 유지한 채 스키마를 보완한다. */
     AcademicStore(Path file) throws Exception {
         this.file = file.toAbsolutePath();
         Files.createDirectories(this.file.getParent());
@@ -78,6 +82,7 @@ final class AcademicStore {
                         posted_at TEXT, exam_starts_at TEXT, exam_score_release TEXT
                     )
                     """);
+            // 이전 DB의 기록을 복사하거나 지우지 않고, 새 버전에서 사용하는 열을 추가한다.
             try (var column = statement.executeQuery("SELECT 1 FROM pragma_table_info('course') WHERE name='active'")) {
                 if (!column.next()) {
                     statement.executeUpdate("ALTER TABLE course ADD COLUMN active INTEGER NOT NULL DEFAULT 1");
@@ -145,6 +150,7 @@ final class AcademicStore {
         }
     }
 
+    /** 모든 연결에서 외래 키를 확인하고, 다른 작업의 잠금이 풀릴 시간을 허용한다. */
     private Connection connect() throws SQLException {
         Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
         try (var statement = connection.createStatement()) {
@@ -157,6 +163,7 @@ final class AcademicStore {
         }
     }
 
+    /** 화면을 갱신하는 데 필요한 여러 테이블을 하나의 읽기 트랜잭션에서 가져온다. */
     Snapshot read() throws SQLException {
         List<Course> courses = new ArrayList<>();
         Map<String, Course> archived = new HashMap<>();
@@ -178,6 +185,7 @@ final class AcademicStore {
                     else archived.put(course.id(), course);
                 }
             }
+            // 수강 목록에서 빠진 과목은 직접 추가한 일정의 과목 이름을 표시하는 데 쓰인다.
             try (var rows = statement.executeQuery("""
                     SELECT item.* FROM item JOIN course ON course.id=item.course_id
                     WHERE course.active=1 OR item.id NOT GLOB 'eclass-*'
@@ -251,6 +259,7 @@ final class AcademicStore {
         }
     }
 
+    /** 부분 조회로 배점 등 일부 필드가 비어 있으면 DB에 있던 과목 정보를 유지한다. */
     private void saveCourse(Connection connection, Course course, boolean onRoster) throws SQLException {
         try (var query = connection.prepareStatement("""
                 INSERT INTO course (id, name, total_periods, points, absence_deduction, late_deduction, early_deduction, syllabus_url)
@@ -276,6 +285,7 @@ final class AcademicStore {
         }
     }
 
+    /** 목록 갱신에서는 저장해 둔 본문과 통계를 보존할 수 있다. 시험 공지 일정은 확인 범위에 따라 갱신한다. */
     private void saveItem(Connection connection, Item item, boolean preserveDetail, boolean updateNoticeExam) throws SQLException {
         try (var query = connection.prepareStatement("""
                 INSERT INTO item (id, course_id, kind, title, due, state, submitted_at, progress, detail, url, updated_at,
@@ -315,6 +325,7 @@ final class AcademicStore {
         }
     }
 
+    /** 조회한 본문과 통계를 기존 게시물에 반영하고 실제로 저장된 값을 화면에 넘긴다. */
     Item saveSchoolDetail(Item item, String owner) throws SQLException {
         try (var connection = connect()) {
             connection.setAutoCommit(false);
@@ -326,6 +337,7 @@ final class AcademicStore {
         }
     }
 
+    /** 학교 원본과 구분되는 사용자 출결 계산 설정을 과목별로 저장한다. */
     void saveAttendanceRules(String courseId, AttendanceRules rules, String owner) throws SQLException {
         try (var connection = connect(); var query = connection.prepareStatement("""
                 INSERT INTO attendance_rules VALUES (?, ?, ?, ?, ?, ?)
@@ -346,6 +358,7 @@ final class AcademicStore {
         }
     }
 
+    /** 직접 추가한 일정인지 확인한 뒤 해당 계정의 DB에 저장한다. */
     void savePersonalSchedule(Item item, String owner) throws SQLException {
         if (!item.isPersonalSchedule()) throw new IllegalArgumentException("직접 추가한 시험과 과제만 저장할 수 있습니다.");
         try (var connection = connect()) {
@@ -367,6 +380,7 @@ final class AcademicStore {
         }
     }
 
+    /** 계정 식별자로 DB 파일을 선택하고, 같은 계정의 기존 파일을 다시 사용한다. */
     AcademicStore forSchoolOwner(String key) throws Exception {
         if (!key.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("학교 계정 식별자가 올바르지 않습니다.");
         // Existing users keep their school records in the original database.
@@ -393,10 +407,12 @@ final class AcademicStore {
         }
     }
 
+    /** 학교에서 받은 과목·게시물·출결을 하나의 트랜잭션에서 반영한다. */
     void importSchool(SchoolSync.Download download, String owner) throws SQLException {
         try (var connection = connect()) {
             connection.setAutoCommit(false);
             verifyOwner(connection, owner);
+            // 출결 조회의 과목 한 건만으로 수강 목록을 판단할 수 없다. 전체 수강 목록을 확인했을 때만 활성 상태를 바꾼다.
             if (download.fullRoster()) {
                 try (var statement = connection.createStatement()) {
                     statement.executeUpdate("UPDATE course SET active=0 WHERE active=1");
@@ -404,6 +420,7 @@ final class AcademicStore {
             }
             for (Course course : download.courses()) saveCourse(connection, course, download.fullRoster());
             removeMissingItems(connection, download);
+            // 영상 ID가 이전 형식에서 바뀌었으면 같은 영상이 두 건으로 남지 않게 기존 행을 정리한다.
             if (!download.replacedVideoIds().isEmpty()) {
                 try (var remove = connection.prepareStatement("DELETE FROM item WHERE kind='VIDEO' AND id=?")) {
                     for (String id : download.replacedVideoIds()) {
@@ -414,6 +431,7 @@ final class AcademicStore {
                 }
             }
             for (Item item : download.items()) {
+                // 목록의 상태와 마감은 갱신한다. 별도로 열어 저장한 상세는 남긴다.
                 boolean summary = item.kind() == Kind.NOTICE || item.kind() == Kind.EXAM
                         || item.kind() == Kind.ASSIGNMENT && item.detail().isBlank() && item.statistics() == null && item.formattedBody() == null;
                 saveItem(connection, item, summary, download.checkedNoticeExams() || !ExamNotice.candidate(item.title()));
@@ -474,6 +492,7 @@ final class AcademicStore {
         }
     }
 
+    /** 정상 조회를 끝낸 게시판에 한해 사라진 학교 항목을 정리한다. 개인 일정은 DB에 남긴다. */
     private static void removeMissingItems(Connection connection, SchoolSync.Download download) throws SQLException {
         if (download.completeBoards().isEmpty()) return;
         var received = new HashSet<String>();
@@ -514,6 +533,7 @@ final class AcademicStore {
         }
     }
 
+    /** 크기 변경으로 달라진 창의 위치도 함께 저장해 다음 시작 때 복원한다. */
     void setPetSize(int size, int x, int y) throws SQLException {
         try (var connection = connect(); var query = connection.prepareStatement(
                 "UPDATE preferences SET pet_size = ?, pet_x = ?, pet_y = ? WHERE id = 1")) {

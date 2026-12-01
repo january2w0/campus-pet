@@ -12,6 +12,7 @@ import java.util.Map;
 
 import static campuspet.AcademicData.*;
 
+/** 대화형 콘솔로 학교에 연결해 실제 조회 범위와 소요 시간을 확인하는 수동 검증 도구다. */
 final class LiveSchoolCheck {
     public static void main(String[] arguments) throws Exception {
         var console = System.console();
@@ -38,7 +39,7 @@ final class LiveSchoolCheck {
                     store.importSchool(calendar, owner);
                     for (String id : java.util.List.of(arguments[2], arguments[3])) {
                         var item = calendar.items().stream().filter(row -> row.url().contains("RT_SEQ=" + id)).findFirst().orElseThrow();
-                        store.saveSchoolDetail(SchoolSync.readDetail(browser, item), owner);
+                        store.saveSchoolDetail(SchoolBoards.readDetail(browser, item), owner);
                     }
                     checkAssignmentExamples(store.read().items(), arguments[2], arguments[3]);
                     if (arguments.length == 5) checkNotices(browser, store, owner, arguments[4]);
@@ -84,6 +85,7 @@ final class LiveSchoolCheck {
         }
     }
 
+    /** 평가가 공개된 과제와 코드가 있는 과제를 각각 골라 통계와 줄바꿈의 보존을 확인한다. */
     private static void checkAssignmentExamples(java.util.List<Item> items, String assessedId, String codeId) {
         Item assessed = items.stream().filter(item -> item.url().contains("RT_SEQ=" + assessedId)).findFirst().orElseThrow();
         AssignmentStats stats = assessed.statistics();
@@ -100,6 +102,7 @@ final class LiveSchoolCheck {
                 stats.summary().size(), stats.distribution().size());
     }
 
+    /** 목록을 열 때 상세 요청이 나가지 않고, 선택한 공지 한 건만 조회되는지 확인한다. */
     private static void checkNotices(SchoolBrowser browser, AcademicStore store, String owner, String tableNoticeId) throws Exception {
         var detailRequests = new java.util.ArrayList<String>();
         java.util.function.Consumer<com.microsoft.playwright.Request> countDetails = request -> {
@@ -116,7 +119,7 @@ final class LiveSchoolCheck {
             long start = System.nanoTime();
             Item selected = tableNoticeId == null ? notices.items().get(0)
                     : notices.items().stream().filter(item -> item.url().contains("ARTL_NUM=" + tableNoticeId)).findFirst().orElseThrow();
-            Item notice = SchoolSync.readDetail(browser, selected);
+            Item notice = SchoolBoards.readDetail(browser, selected);
             if (notice.detail().isBlank() || detailRequests.size() != 1) {
                 throw new AssertionError("선택한 공지 한 건의 본문만 가져와야 합니다.");
             }
@@ -139,6 +142,7 @@ final class LiveSchoolCheck {
         }
     }
 
+    /** 조회 경로에서 보고한 시간을 항목별로 합산해 병목을 확인할 수 있게 출력한다. */
     private static SchoolSync.Download check(SchoolBrowser browser, SchoolSync.Request request) {
         Map<String, Long> timings = new LinkedHashMap<>();
         long start = System.nanoTime();

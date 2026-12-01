@@ -27,10 +27,12 @@ import java.util.function.BooleanSupplier;
 import static campuspet.AcademicData.*;
 import campuspet.school.SchoolBrowser;
 
+/** 대시보드와 펫의 수명 주기를 관리하고, 화면 이벤트를 학교 조회와 로컬 저장 작업에 연결한다. */
 public final class CampusPet {
     @FunctionalInterface
     private interface Save<I, O> { O apply(I input) throws Exception; }
 
+    // Playwright 브라우저는 학교 작업 스레드 한 곳에서 사용한다. DB 작업에는 별도의 큐를 둔다.
     private final ExecutorService school = Executors.newSingleThreadExecutor(task -> new Thread(task, "campus-pet-school"));
     private final ExecutorService database = Executors.newSingleThreadExecutor(task -> new Thread(task, "campus-pet-data"));
     private AcademicStore preferences;
@@ -57,6 +59,7 @@ public final class CampusPet {
     private boolean quitting;
     private final Timer syncTimer = new Timer(REFRESH_INTERVAL, event -> loadSchoolView());
 
+    /** Swing 초기화는 이벤트 스레드에서 시작한다. --data로 테스트용 DB를 지정할 수 있다. */
     public static void main(String[] arguments) {
         var options = Arrays.asList(arguments);
         int index = options.indexOf("--data");
@@ -75,6 +78,7 @@ public final class CampusPet {
         return directory.resolve("campus.db");
     }
 
+    /** 작업 스레드에서 DB와 펫 설정을 읽은 뒤 저장된 학교 연결이 있는지 확인한다. */
     private void start(Path file) {
         savedLogin = new SavedSchoolLogin(file);
         dashboard = new Dashboard(this);
@@ -97,6 +101,7 @@ public final class CampusPet {
         });
     }
 
+    /** 학교가 저장된 연결을 받아들인 뒤, 해당 계정의 저장 기록으로 대시보드를 복원한다. */
     private void restoreSchoolSession() {
         if (!savedLogin.hasSession()) return;
         syncing = true;
@@ -124,12 +129,16 @@ public final class CampusPet {
         }, failure -> {
             syncing = false;
             dashboard.setSchoolBusy(false);
-            if (!handleExpiredSession(failure)) {
+            if (handleExpiredSession(failure)) return;
+            if (failure instanceof SchoolBrowser.ClassHomeUnavailable || failure instanceof SchoolBrowser.RequestLimited) {
+                dashboard.schoolError(failure.getMessage() + " 저장된 로그인은 유지됩니다. 앱을 다시 열면 연결을 재시도합니다.", false);
+            } else {
                 dashboard.schoolError("저장된 학교 연결을 복원하지 못했습니다. 학교 계정으로 로그인해 주세요.", false);
             }
         });
     }
 
+    /** 인증된 계정과 화면 데이터를 함께 전환한 다음 펫과 갱신 타이머를 시작한다. */
     private void showSchoolWorkspace(SchoolConnection connection, AcademicStore.Snapshot snapshot) {
         schoolSession = connection.session();
         schoolOwner = connection.owner();
@@ -165,7 +174,7 @@ public final class CampusPet {
         if (!quitting) queue.execute(worker(task, callback, onFailure));
     }
 
-    // Commit in database order before the browser starts its next lookup.
+    /** 학교 조회 결과를 DB 큐에 넘겨, 다음 학교 조회가 시작되기 전에 현재 결과의 저장을 마친다. */
     private <I, T> void fetchAndSave(Callable<I> fetch, Save<I, T> save, Consumer<T> callback, Consumer<Throwable> onFailure) {
         if (quitting) return;
         school.execute(() -> {
@@ -179,6 +188,7 @@ public final class CampusPet {
         });
     }
 
+    /** 작업은 지정된 작업 큐에서 실행하고, 결과 콜백은 Swing 이벤트 디스패치 스레드에서 호출한다. */
     private <T> SwingWorker<T, Void> worker(Callable<T> task, Consumer<T> callback, Consumer<Throwable> onFailure) {
         return new SwingWorker<>() {
             @Override
@@ -203,6 +213,7 @@ public final class CampusPet {
         }
     }
 
+    /** 사용자가 새로고침하면 그 이전에 받아 둔 상세도 다음에 열 때 다시 확인한다. */
     void refreshSchool() {
         if (syncSchool(null, true)) detailsValidAfter = System.nanoTime();
     }
@@ -231,6 +242,7 @@ public final class CampusPet {
     @FunctionalInterface
     private interface LocalEdit { void save(AcademicStore store, String owner) throws java.sql.SQLException; }
 
+    /** 개인 일정과 출결 기준을 학교 요청과 별개로 DB 큐에 넣는다. */
     private void updateLocalRecords(LocalEdit edit, Runnable onSaved) {
         if (!hasSchoolSession()) return;
         long generation = schoolGeneration;
@@ -250,6 +262,7 @@ public final class CampusPet {
         });
     }
 
+    /** 현재 탭의 조회를 예약한다. 일부만 완료된 조회는 다시 시도할 수 있는 간격을 짧게 둔다. */
     void loadSchoolView() {
         if (!hasSchoolSession() || !dashboard.isVisible()) return;
         SchoolSync.Request request = dashboard.schoolRequest();
@@ -262,6 +275,7 @@ public final class CampusPet {
         }
     }
 
+    /** 같은 로그인 상태에서 목록의 핵심 정보가 그대로일 때만 최근에 조회한 상세를 재사용한다. */
     Item recentSchoolDetail(Item item) {
         DetailRead read = detailReads.get(item.id());
         if (read == null || read.generation() != schoolGeneration || read.requestedAt() - detailsValidAfter < 0
@@ -274,6 +288,7 @@ public final class CampusPet {
                 && java.util.Objects.equals(cached.submittedAt(), item.submittedAt()) ? cached : null;
     }
 
+    /** 상세를 열 때 DB에서 최신 목록 항목을 확인한 뒤 필요한 본문만 조회해 저장한다. */
     void loadSchoolDetail(Item item, BooleanSupplier dialogOpen, Consumer<Item> onLoaded, Consumer<String> onFailed) {
         if (!hasSchoolSession() || quitting) return;
         String session = schoolSession;
@@ -281,12 +296,13 @@ public final class CampusPet {
         long generation = schoolGeneration;
         AcademicStore account = schoolStore;
         fetchAndSave(() -> {
+            // 팝업을 닫거나 계정이 바뀌면 대기열에 남아 있던 상세 조회를 취소한다.
             if (schoolGeneration != generation || !dialogOpen.getAsBoolean()) throw new CancellationException();
             Item latest = account.latestItem(item.id());
             if (recentSchoolDetail(latest) != null) return detailReads.get(item.id());
             long requestedAt = System.nanoTime();
             if (schoolBrowser == null) schoolBrowser = new SchoolBrowser(session);
-            return new DetailRead(SchoolSync.readDetail(schoolBrowser, latest), generation, requestedAt);
+            return new DetailRead(SchoolBoards.readDetail(schoolBrowser, latest), generation, requestedAt);
         }, read -> {
             if (schoolGeneration != generation) throw new CancellationException();
             if (detailReads.get(item.id()) == read) return read.item();
@@ -319,7 +335,7 @@ public final class CampusPet {
 
     void openOriginal(Item item) {
         var latest = data.currentItem(item);
-        openSchoolPage("학교 원본을 여는 중…", page -> SchoolSync.openOriginal(page, latest));
+        openSchoolPage("학교 원본을 여는 중…", page -> SchoolBoards.openOriginal(page, latest));
     }
 
     private void openSchoolPage(String progress, Consumer<Page> open) {
@@ -330,6 +346,7 @@ public final class CampusPet {
         if (!syncing) dashboard.schoolProgress(progress);
         run(school, () -> {
             if (schoolGeneration != generation) throw new CancellationException();
+            // 사용자가 원본 페이지를 이동해도 백그라운드 조회에서 선택한 강의실에 영향이 없도록 분리한다.
             if (schoolLinksBrowser == null || !schoolLinksBrowser.isOpen()) {
                 closeSchoolLinksBrowser();
                 schoolLinksBrowser = new SchoolBrowser(session, true);
@@ -352,6 +369,7 @@ public final class CampusPet {
         if (--pendingSchoolPages == 0 && !syncing) dashboard.schoolProgress(" ");
     }
 
+    /** 플레이어가 확인을 요청하면 Swing 창에서 사용자 선택을 받고 브라우저에 전달한다. */
     private boolean confirmVideo(String message, long generation) {
         var accepted = new AtomicBoolean();
         try {
@@ -374,6 +392,7 @@ public final class CampusPet {
         return accepted.get() && schoolGeneration == generation;
     }
 
+    /** 계정 세대 번호를 올려 이전 결과를 무효화하고 화면과 저장 로그인 상태를 정리한다. */
     void logoutSchool() {
         schoolGeneration++;
         clearSchoolSession();
@@ -387,6 +406,7 @@ public final class CampusPet {
         }
     }
 
+    /** 공식 로그인 화면을 확인한 경우에만 자동 로그아웃과 저장 연결 삭제를 수행한다. */
     private boolean handleExpiredSession(Throwable failure) {
         if (!(failure instanceof SchoolBrowser.SessionExpired)) return false;
         logoutSchool();
@@ -395,6 +415,7 @@ public final class CampusPet {
         return true;
     }
 
+    /** 화면 상태와 캐시를 초기화한다. 브라우저는 소유한 학교 작업 스레드에서 닫는다. */
     private void clearSchoolSession() {
         schoolSession = null;
         keepSchoolSession = false;
@@ -438,6 +459,7 @@ public final class CampusPet {
         String savedOwner = schoolOwner;
         long generation = schoolGeneration;
         visibleRequest = request;
+        // 계정이 바뀌거나 현재 탭에 필요 없는 조회가 되면 작업을 중단한다.
         Runnable checkView = () -> {
             SchoolSync.Request current = visibleRequest;
             if (schoolGeneration != generation || current == null || !request.covers(current)) {
@@ -452,31 +474,7 @@ public final class CampusPet {
                 String owner = signingIn ? HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                         .digest(signIn.account().getBytes(StandardCharsets.UTF_8))) : savedOwner;
                 if (signingIn) {
-                    try {
-                        savedLogin.clear();
-                    } catch (IOException failure) {
-                        throw new IllegalStateException("이 PC에 저장된 학교 연결을 지우지 못했습니다.", failure);
-                    }
-                    closeSchoolBrowser();
-                    schoolBrowser = new SchoolBrowser(null);
-                    AcademicStore.Snapshot snapshot;
-                    try {
-                        schoolBrowser.signIn(signIn.account(), signIn.secret());
-                        checkView.run();
-                        var account = preferences.forSchoolOwner(owner);
-                        snapshot = account.read();
-                        checkView.run();
-                        schoolStore = account;
-                    } catch (Exception failure) {
-                        closeSchoolBrowser();
-                        throw failure;
-                    }
-                    var connection = new SchoolConnection(owner, schoolBrowser.session(), "");
-                    SwingUtilities.invokeLater(() -> {
-                        if (schoolGeneration != generation || quitting) return;
-                        keepSchoolSession = signIn.remember();
-                        showSchoolWorkspace(connection, snapshot);
-                    });
+                    signInToSchool(signIn, owner, generation, checkView);
                 } else if (schoolBrowser == null) {
                     schoolBrowser = new SchoolBrowser(savedSession);
                 }
@@ -497,39 +495,77 @@ public final class CampusPet {
             checkView.run();
             schoolStore.importSchool(fetched.records(), fetched.connection().owner());
             return new SyncResult(schoolStore.read(), fetched.connection(), fetched.records().warnings().isEmpty());
-        }, result -> {
-            if (!finishSchoolSync(generation)) return;
-            schoolSession = result.connection().session();
-            schoolOwner = result.connection().owner();
-            String name = result.connection().accountName();
-            if (!name.isBlank()) dashboard.setSchoolAccountName(name);
-            var attempt = new RefreshAttempt(System.currentTimeMillis(), result.complete());
-            refreshed.put(request, attempt);
-            if (request.scope() == SchoolSync.Scope.CALENDAR && attempt.complete()) {
-                refreshed.put(SchoolSync.Request.page(SchoolSync.Scope.NOTICES), attempt);
-            }
-            dashboard.setSchoolBusy(false);
-            apply(result.snapshot());
-            if (!result.complete() && request.equals(dashboard.schoolRequest())) {
-                dashboard.schoolError("일부 기록을 가져오지 못했습니다. 프로필에서 다시 갱신할 수 있습니다.", false);
-            }
-            followSchoolView(request);
-        }, failure -> {
-            if (!finishSchoolSync(generation)) return;
-            if (failure instanceof CancellationException) {
-                dashboard.setSchoolBusy(false);
-                loadSchoolView();
-                return;
-            }
-            if (handleExpiredSession(failure)) return;
-            dashboard.setSchoolBusy(false);
-            String message = failure instanceof IllegalStateException ? failure.getMessage()
-                    : failure instanceof java.sql.SQLException ? "학사 기록을 로컬 데이터베이스에 저장하지 못했습니다."
-                    : "학교 기록을 가져오는 중 오류가 발생했습니다. 앱을 재실행한 뒤 다시 시도해 주세요.";
-            dashboard.schoolError(message, manual);
-            if (!(failure instanceof SchoolBrowser.RequestLimited)) followSchoolView(request);
-        });
+        }, result -> applySchoolRefresh(request, generation, result),
+                failure -> reportSchoolRefreshFailure(request, generation, manual, failure));
         return true;
+    }
+
+    /** 포털 인증이 끝나면 저장된 기록으로 먼저 화면을 열고, 최신 학교 기록은 이어서 조회한다. */
+    private void signInToSchool(SignIn signIn, String owner, long generation, Runnable checkView) throws Exception {
+        closeSchoolBrowser();
+        schoolBrowser = new SchoolBrowser(null);
+        AcademicStore.Snapshot snapshot;
+        try {
+            schoolBrowser.signIn(signIn.account(), signIn.secret());
+            checkView.run();
+            var account = preferences.forSchoolOwner(owner);
+            snapshot = account.read();
+            checkView.run();
+            if (!signIn.remember()) {
+                try {
+                    savedLogin.clear();
+                } catch (IOException failure) {
+                    throw new IllegalStateException("이 PC에 저장된 학교 연결을 지우지 못했습니다.", failure);
+                }
+            }
+            schoolStore = account;
+        } catch (Exception failure) {
+            closeSchoolBrowser();
+            throw failure;
+        }
+        var connection = new SchoolConnection(owner, schoolBrowser.session(), "");
+        SwingUtilities.invokeLater(() -> {
+            if (schoolGeneration != generation || quitting) return;
+            keepSchoolSession = signIn.remember();
+            showSchoolWorkspace(connection, snapshot);
+        });
+    }
+
+    /** 현재 계정의 결과에 한해 조회 완료 시각과 화면 데이터를 갱신한다. */
+    private void applySchoolRefresh(SchoolSync.Request request, long generation, SyncResult result) {
+        if (!finishSchoolSync(generation)) return;
+        schoolSession = result.connection().session();
+        schoolOwner = result.connection().owner();
+        String name = result.connection().accountName();
+        if (!name.isBlank()) dashboard.setSchoolAccountName(name);
+        var attempt = new RefreshAttempt(System.currentTimeMillis(), result.complete());
+        refreshed.put(request, attempt);
+        if (request.scope() == SchoolSync.Scope.CALENDAR && attempt.complete()) {
+            refreshed.put(SchoolSync.Request.page(SchoolSync.Scope.NOTICES), attempt);
+        }
+        dashboard.setSchoolBusy(false);
+        apply(result.snapshot());
+        if (!result.complete() && request.equals(dashboard.schoolRequest())) {
+            dashboard.schoolError("일부 기록을 가져오지 못했습니다. 프로필에서 다시 갱신할 수 있습니다.", false);
+        }
+        followSchoolView(request);
+    }
+
+    /** 탭 변경으로 취소된 조회, 로그인 만료, 일시적인 조회 오류를 각각 처리한다. */
+    private void reportSchoolRefreshFailure(SchoolSync.Request request, long generation, boolean manual, Throwable failure) {
+        if (!finishSchoolSync(generation)) return;
+        if (failure instanceof CancellationException) {
+            dashboard.setSchoolBusy(false);
+            loadSchoolView();
+            return;
+        }
+        if (handleExpiredSession(failure)) return;
+        dashboard.setSchoolBusy(false);
+        String message = failure instanceof IllegalStateException ? failure.getMessage()
+                : failure instanceof java.sql.SQLException ? "학사 기록을 로컬 데이터베이스에 저장하지 못했습니다."
+                : "학교 기록을 가져오는 중 오류가 발생했습니다. 앱을 재실행한 뒤 다시 시도해 주세요.";
+        dashboard.schoolError(message, manual);
+        if (!(failure instanceof SchoolBrowser.RequestLimited)) followSchoolView(request);
     }
 
     private boolean finishSchoolSync(long generation) {
@@ -549,6 +585,7 @@ public final class CampusPet {
         updatePetBadge();
     }
 
+    /** 오늘이 마감이고 아직 처리할 일이 남은 항목만 배지에 센다. */
     private void updatePetBadge() {
         if (pet == null || data == null) return;
         int count = !hasSchoolSession() ? 0 : (int) data.items().stream().filter(Item::needsAction)
@@ -594,6 +631,7 @@ public final class CampusPet {
         }, unused -> {});
     }
 
+    /** Windows 파일 선택 창을 열고, 이미지 읽기와 DB 저장은 작업 스레드에 넘긴다. */
     void choosePhoto(Component owner, Runnable refreshPreview) {
         if (pet == null) return;
         Window window = SwingUtilities.getWindowAncestor(owner);
@@ -632,6 +670,7 @@ public final class CampusPet {
         });
     }
 
+    /** 큰 이미지는 디코딩 단계에서 샘플링해 메모리 사용량을 줄이고, 펫에 필요한 크기로 축소한다. */
     static BufferedImage readPhoto(Path selected) throws IOException {
         if (Files.size(selected) > 25L * 1024 * 1024) throw new IOException("25MB 이하의 이미지를 선택해 주세요.");
         try (var input = ImageIO.createImageInputStream(selected.toFile())) {
@@ -662,6 +701,7 @@ public final class CampusPet {
         }
     }
 
+    /** 대시보드가 이미 앞에 있으면 현재 화면을 유지하고, 필요한 경우에만 달력을 연다. */
     void openCalendarFromPet() {
         if (quitting || !hasSchoolSession() || (dashboard.isVisible() && dashboard.isActive())) return;
         dashboard.selectCalendar();
@@ -676,6 +716,7 @@ public final class CampusPet {
         loadSchoolView();
     }
 
+    /** 창을 먼저 닫고 연결 저장과 브라우저 종료를 학교 작업 큐의 마지막에 처리한다. */
     void exit() {
         if (quitting) return;
         quitting = true;
@@ -688,8 +729,8 @@ public final class CampusPet {
         school.execute(() -> {
             try {
                 if (session != null && SavedSchoolLogin.supported()) {
-                    String latest = schoolBrowser == null ? session : schoolBrowser.session();
-                    savedLogin.saveSession(new SavedSchoolLogin.Session(owner, latest));
+                    // A failed school request can change the browser's cookies before it returns.
+                    savedLogin.saveSession(new SavedSchoolLogin.Session(owner, session));
                 }
             } catch (IOException | RuntimeException | UnsatisfiedLinkError failure) {
                 System.err.println("학교 연결을 저장하지 못했습니다.");

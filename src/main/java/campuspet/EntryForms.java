@@ -16,11 +16,13 @@ import java.util.function.Supplier;
 import static campuspet.AcademicData.*;
 import static campuspet.Theme.*;
 
+/** 개인 일정과 출결 계산 기준을 입력할 때 사용하는 폼과 검증 규칙이다. */
 final class EntryForms {
     private static final int WIDTH = 490;
     private static final DateTimeFormatter DATE_TIME =
             DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT);
 
+    /** 사용자 설정만 입력값으로 표시한다. 학교 값은 빈 입력란의 안내에 사용한다. */
     static AttendanceRules attendanceRules(Component owner, Course course, AttendanceRules current) {
         if (current == null) current = new AttendanceRules(null, null, null, null, null);
         JTextField periods = ruleField(current.totalPeriods(), course.totalPeriods());
@@ -38,6 +40,7 @@ final class EntryForms {
                 () -> new AttendanceRules(periodCount(periods), decimal(points), decimal(absence), decimal(late), decimal(early)));
     }
 
+    /** 새 일정과 기존 일정 편집에 같은 폼을 사용한다. 편집 시 기존 ID를 유지한다. */
     static Item schedule(Component owner, List<Course> courses, LocalDate selected, Item current) {
         JComboBox<Course> course = new JComboBox<>(courses.toArray(Course[]::new));
         JComboBox<Kind> kind = new JComboBox<>(new Kind[]{Kind.EXAM, Kind.ASSIGNMENT});
@@ -73,6 +76,7 @@ final class EntryForms {
                     Course chosen = (Course) course.getSelectedItem();
                     Kind type = (Kind) kind.getSelectedItem();
                     if (chosen == null || type == null) throw new IllegalArgumentException("과목과 종류를 선택해 주세요.");
+                    // 일정 종류를 바꾸면 기존 유형의 제출 상태를 새 유형으로 옮기지 않는다.
                     boolean sameKind = current != null && current.kind() == type;
                     return new Item(current == null ? UUID.randomUUID().toString() : current.id(), chosen.id(), type,
                             title, due, sameKind ? current.state() : State.UNKNOWN, sameKind ? current.submittedAt() : null,
@@ -80,6 +84,7 @@ final class EntryForms {
                 });
     }
 
+    /** 입력한 날짜와 시간을 지정 형식으로 해석한다. 달력에 없는 날짜도 거부한다. */
     static LocalDateTime scheduleTime(String date, String time) {
         try {
             return LocalDateTime.parse(date.strip() + " " + time.strip(), DATE_TIME);
@@ -98,6 +103,7 @@ final class EntryForms {
         return field;
     }
 
+    /** 레이블과 입력 필드를 같은 행에 배치하고, 접근 가능한 레이블 관계를 연결한다. */
     private static JLabel add(JPanel panel, String title, JComponent field) {
         int row = panel.getComponentCount() / 2;
         JLabel label = label(title, 13, MEDIUM, INK);
@@ -109,6 +115,7 @@ final class EntryForms {
         return label;
     }
 
+    /** 유효한 값만 폼 결과로 돌려준다. 오류가 있으면 입력을 수정할 수 있게 창을 유지한다. */
     private static <T> T confirm(Component owner, String title, String hint, JPanel fields, JComponent initial,
                                  Supplier<T> validate) {
         JPanel content = section(new BorderLayout(0, 10), 0);
@@ -137,6 +144,7 @@ final class EntryForms {
         return result.get();
     }
 
+    /** 공란은 학교 값을 사용한다는 뜻이다. 사용자 입력에는 양의 정수 범위를 적용한다. */
     private static Integer periodCount(JTextField field) {
         String text = field.getText().strip();
         if (text.isEmpty()) return null;
@@ -147,6 +155,7 @@ final class EntryForms {
         throw new IllegalArgumentException("학기 총 수업 교시는 1~2000 사이의 정수로 입력해 주세요.");
     }
 
+    /** 배점과 감점을 소수 그대로 저장하고, 음수나 허용 범위를 넘는 자릿수를 거부한다. */
     private static BigDecimal decimal(JTextField field) {
         String text = field.getText().strip();
         if (text.isEmpty()) return null;

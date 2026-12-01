@@ -6,6 +6,7 @@ import java.awt.*;
 
 import static campuspet.Theme.*;
 
+/** 폼, 게시물 상세, 확인 창에 공통 여백과 하단 버튼 배치를 제공한다. */
 final class AppDialog extends JDialog {
     static final int PADDING = 24;
     private final JPanel footer = section(new BorderLayout(12, 0), 0);
@@ -17,6 +18,7 @@ final class AppDialog extends JDialog {
         this.width = width;
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         setMinimumSize(new Dimension(320, 180));
+        // 문서 모달 창은 소유 창의 입력을 막는다. Escape로도 닫을 수 있다.
         JRootPane pane = getRootPane();
         pane.registerKeyboardAction(event -> dispose(), KeyStroke.getKeyStroke("ESCAPE"),
                 JComponent.WHEN_IN_FOCUSED_WINDOW);
@@ -36,6 +38,7 @@ final class AppDialog extends JDialog {
         setContentPane(window);
     }
 
+    /** 하단 왼쪽에는 보조 요소를, 오른쪽에는 동작 버튼을 둔다. 기본 버튼은 Enter와 연결된다. */
     void actions(JComponent leading, JButton defaultAction, JButton... extraActions) {
         if (leading != null) footer.add(leading, BorderLayout.CENTER);
         JPanel buttons = row(8, defaultAction);
@@ -48,6 +51,7 @@ final class AppDialog extends JDialog {
 
     void open() { open(getRootPane().getDefaultButton()); }
 
+    /** 현재 모니터의 작업표시줄을 제외한 영역에 맞추고, 열린 뒤 지정 입력으로 포커스를 이동한다. */
     void open(JComponent initialFocus) {
         pack();
         GraphicsConfiguration screen = getGraphicsConfiguration();

@@ -22,6 +22,7 @@ import java.util.regex.Pattern;
 import static campuspet.AcademicData.*;
 import static campuspet.Theme.*;
 
+/** 로그인과 학사 화면을 배치하고 사용자 조작을 앱의 조회·저장 동작에 연결하는 Swing 창이다. */
 final class Dashboard extends JFrame {
     private static final int MASTHEAD = 44;
     private static final int SIDEBAR_WIDTH = 200;
@@ -112,6 +113,7 @@ final class Dashboard extends JFrame {
         return strip;
     }
 
+    /** 학사 탭과 계정 메뉴를 배치한다. 탭 중 하나만 활성화되도록 묶는다. */
     private JPanel sidebar() {
         JPanel side = new JPanel(new BorderLayout());
         side.setPreferredSize(new Dimension(SIDEBAR_WIDTH, 0));
@@ -154,6 +156,7 @@ final class Dashboard extends JFrame {
         button.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
     }
 
+    /** 표시 중인 표의 내용이 같으면 컴포넌트를 다시 만들지 않아 선택과 스크롤 위치를 유지한다. */
     void setData(AcademicStore.Snapshot snapshot) {
         if ((page == Scope.NOTICES || page == Scope.VIDEOS) && displayedItems != null
                 && data != null && data.courses().equals(snapshot.courses())
@@ -171,6 +174,7 @@ final class Dashboard extends JFrame {
         }
     }
 
+    /** 상세 변경이 현재 화면에 보여 주는 정보에 영향을 줄 때만 다시 그린다. */
     void setItemDetail(AcademicStore.Snapshot snapshot, Item updated) {
         if (page == Scope.ATTENDANCE || page == Scope.CALENDAR && !calendarEntryChanged(data.currentItem(updated), updated)) {
             data = snapshot;
@@ -189,6 +193,7 @@ final class Dashboard extends JFrame {
 
     void selectCalendar() { navigate(Scope.CALENDAR); }
 
+    /** 캘린더·온라인 강의·공지는 화면 단위로, 출결은 현재 선택한 과목 단위로 조회한다. */
     SchoolSync.Request schoolRequest() {
         if (page != Scope.ATTENDANCE) return SchoolSync.Request.page(page);
         return selectedCourse == null ? null : SchoolSync.Request.attendance(selectedCourse);
@@ -209,6 +214,7 @@ final class Dashboard extends JFrame {
         connect.setForeground(app.hasSchoolSession() ? BLUE : MUTED);
     }
 
+    /** 상세 창을 닫고 이전 계정의 목록, 필터와 로그인 폼을 초기화한다. */
     void showLogin() {
         for (Window child : getOwnedWindows()) if (child instanceof AppDialog && child.isShowing()) child.dispose();
         screens.show(screen, "login");
@@ -236,6 +242,7 @@ final class Dashboard extends JFrame {
 
     void schoolAuthenticated() { if (login.isVisible()) showWorkspace(); }
 
+    /** 로그인 중에는 폼에, 연결 후에는 요청 방식에 따라 대화상자나 상태 메시지로 오류를 표시한다. */
     void schoolError(String message, boolean manual) {
         if (login.isVisible()) login.showError(message);
         else if (manual) AppDialog.message(this, "학교 계정", message);
@@ -245,6 +252,7 @@ final class Dashboard extends JFrame {
         }
     }
 
+    /** 탭을 바꾼 뒤 CampusPet에 해당 화면의 학교 기록 조회를 요청한다. */
     private void navigate(Scope destination) {
         if (destination != page) {
             selectPage(destination);
@@ -303,6 +311,16 @@ final class Dashboard extends JFrame {
         });
 
         AttendanceRules rules = data.attendanceRules().get(course.id());
+        JPanel top = section(new BorderLayout(0, GUTTER), 0);
+        top.add(attendanceToolbar(selection, course, rules), BorderLayout.NORTH);
+        top.add(attendanceMetrics(course, rules), BorderLayout.CENTER);
+        page.add(top, BorderLayout.NORTH);
+        page.add(weeklyAttendancePanel(course), BorderLayout.CENTER);
+        return page;
+    }
+
+    /** 과목 선택과 계산 기준을 왼쪽에 두고, 확인할 수 있는 학교 원본 버튼을 오른쪽에 배치한다. */
+    private JPanel attendanceToolbar(JComboBox<Course> selection, Course course, AttendanceRules rules) {
         JButton settings = primary("출결 계산 기준", () -> {
             AttendanceRules updated = EntryForms.attendanceRules(this, course, rules);
             if (updated != null) app.saveAttendanceRules(course.id(), updated);
@@ -326,37 +344,41 @@ final class Dashboard extends JFrame {
         toolbar.add(Box.createHorizontalStrut(GUTTER));
         toolbar.add(Box.createHorizontalGlue());
         toolbar.add(links);
-        JPanel top = section(new BorderLayout(0, GUTTER), 0);
-        top.add(toolbar, BorderLayout.NORTH);
+        return toolbar;
+    }
 
+    /** 과목의 기본 출결 규칙에 사용자가 입력한 기준을 적용해 예상 점수와 결석 기준을 표시한다. */
+    private JPanel attendanceMetrics(Course course, AttendanceRules rules) {
         Course calculation = course.withAttendanceRules(rules);
         AttendanceTotals official = data.electronic().get(course.id());
         AttendanceSummary result = official == null ? null : summarize(calculation, official);
         Integer untilF = result == null ? null : result.untilF();
         String limit = untilF == null ? "확인 필요" : untilF == 0 ? "기준 도달" : untilF + "교시";
-        top.add(metricStrip(
+        return metricStrip(
                 metric("출결 배점", pointsText(calculation.points()), INK),
                 metric("출결 예상 점수", pointsText(result == null ? null : result.score()), INK),
-                metric("기록된 결석", official == null ? "확인 필요" : official.absent() + "교시", INK),
-                metric("F 기준까지", limit, untilF != null && untilF == 0 ? RED : BLUE)), BorderLayout.CENTER);
-        page.add(top, BorderLayout.NORTH);
+                metric("기록된 결석(지각 3번 포함)", result == null ? "확인 필요" : result.absencesForF() + "교시", INK),
+                metric("F 기준까지", limit, untilF != null && untilF == 0 ? RED : BLUE));
+    }
 
-        var schoolRows = data.weekly().getOrDefault(course.id(), List.of());
+    private JPanel weeklyAttendancePanel(Course course) {
+        var lessons = data.weekly().getOrDefault(course.id(), List.of());
         JPanel weekly = tableSurface();
         JLabel caption = label("주차별 전자출결", 13, MEDIUM, INK);
         caption.setBorder(new EmptyBorder(10, TABLE_INSET, 10, TABLE_INSET));
         weekly.add(caption, BorderLayout.NORTH);
-        if (schoolRows.isEmpty()) {
+        if (lessons.isEmpty()) {
             JLabel empty = label("학교 기록을 갱신하면 주차별 전자출결이 여기에 표시됩니다.", 14, Font.PLAIN, MUTED);
             empty.setBorder(new EmptyBorder(INSET, INSET, INSET, INSET));
             empty.setVerticalAlignment(SwingConstants.TOP);
             weekly.add(empty, BorderLayout.CENTER);
         } else {
             var rows = new java.util.ArrayList<Object[]>();
-            int priorWeek = 0;
-            for (var lesson : schoolRows) {
-                String week = lesson.week() == priorWeek ? "" : lesson.week() + "주차";
-                priorWeek = lesson.week();
+            // 같은 주차의 첫 행에만 주차 이름을 표시해 차시별 출결이 한 묶음으로 읽히게 한다.
+            int previousWeek = 0;
+            for (var lesson : lessons) {
+                String week = lesson.week() == previousWeek ? "" : lesson.week() + "주차";
+                previousWeek = lesson.week();
                 Object state = java.util.Arrays.stream(Mark.values()).filter(mark -> mark.label.equals(lesson.state()))
                         .findFirst().<Object>map(mark -> mark).orElse(lesson.state().isBlank() ? "미확정" : lesson.state());
                 rows.add(new Object[]{week, lesson.period() + "차시", lesson.date() + " · " + weekday(lesson.date()),
@@ -367,14 +389,14 @@ final class Dashboard extends JFrame {
             fixedWidth(table, 1, 105);
             weekly.add(scroll(table), BorderLayout.CENTER);
         }
-        page.add(weekly, BorderLayout.CENTER);
-        return page;
+        return weekly;
     }
 
     private static String pointsText(java.math.BigDecimal points) {
         return points == null ? "확인 필요" : points.stripTrailingZeros().toPlainString() + "점";
     }
 
+    /** 공지와 강의에 같은 목록 틀을 쓰고 종류에 맞는 필터를 구성한다. */
     private JPanel itemPage(Kind kind) {
         boolean videos = kind == Kind.VIDEO;
         JPanel page = tableSurface();
@@ -452,6 +474,7 @@ final class Dashboard extends JFrame {
                 && (!unfinishedVideos || item.needsAction())).toList();
     }
 
+    /** 현재 표에 표시하는 필드만 비교해 본문처럼 표에 없는 정보가 바뀌어도 재구성을 피한다. */
     private static boolean sameRows(List<Item> displayed, List<Item> updated, boolean videos, boolean showPosted) {
         if (displayed.size() != updated.size()) return false;
         for (int i = 0; i < displayed.size(); i++) {
@@ -483,6 +506,7 @@ final class Dashboard extends JFrame {
         return filter;
     }
 
+    /** 과목과 마감 범위를 적용하고, 전체 보기에서는 게시 시각이 최신인 글부터 표시한다. */
     static List<Item> visibleNotices(List<Item> candidates, String courseId, DeadlineScope scope, LocalDateTime now) {
         var matching = candidates.stream().filter(item -> (courseId == null || courseId.equals(item.courseId()))
                 && scope.includes(item, now));
@@ -493,6 +517,7 @@ final class Dashboard extends JFrame {
         return matching.toList();
     }
 
+    /** 온라인 강의와 공지에 필요한 열을 구성하고, 제목 클릭을 상세 또는 영상 재생과 연결한다. */
     private DataTable itemTable(List<Item> items, boolean videos) {
         boolean showPosted = !videos && noticeScope == DeadlineScope.ALL;
         String[] columns = videos ? new String[]{"주차", "영상 제목", "과목", "학습 마감", "진도"}
@@ -531,6 +556,7 @@ final class Dashboard extends JFrame {
 
     void saveSchedule(Item item, Runnable onSaved) { app.savePersonalSchedule(item, onSaved); }
 
+    /** 저장된 상세를 먼저 표시하고, 학교 본문이 필요한 항목만 백그라운드에서 갱신한다. */
     void showItem(Item selected) {
         Item current = data.currentItem(selected);
         Item recent = app.recentSchoolDetail(current);
@@ -599,6 +625,7 @@ final class Dashboard extends JFrame {
         panel.repaint();
     }
 
+    /** 현재 펫을 미리 보면서 사진, 크기, 표시 여부를 조정하는 창을 연다. */
     void petSettings() {
         JSlider size = new JSlider(PetWindow.MIN_SIZE, PetWindow.MAX_SIZE, app.petSize());
         size.getAccessibleContext().setAccessibleName("펫 크기");

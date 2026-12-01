@@ -19,6 +19,7 @@ import java.awt.geom.RoundRectangle2D;
 import java.io.IOException;
 import java.util.Objects;
 
+/** CampusPet의 색상, Pretendard 글꼴, 버튼과 공통 Swing 레이아웃을 정의한다. */
 final class Theme {
     static final ImageIcon APP_LOGO = new ImageIcon(Theme.class.getResource("icons/campuspet-planner.png"));
     static final ImageIcon COMPACT_LOGO = new ImageIcon(Theme.class.getResource("icons/campuspet-face.png"));
@@ -42,6 +43,7 @@ final class Theme {
     private static boolean trackingInput;
     private static boolean keyboardNavigation;
 
+    /** 실제 Tab 이동으로 받은 포커스를 다른 화면에서 복원된 포커스와 구분한다. */
     private static void trackInput() {
         if (trackingInput) return;
         trackingInput = true;
@@ -73,6 +75,7 @@ final class Theme {
     private static Font medium;
     private static Font semibold;
 
+    /** UI 컴포넌트를 만들기 전에 FlatLaf 기본값과 앱 글꼴, 색상 및 간격을 설정한다. */
     static void setup() {
         trackInput();
         regular = loadFont("Regular", Font.PLAIN);
@@ -186,6 +189,7 @@ final class Theme {
         }
     }
 
+    /** 버튼 종류에 따른 색과 테두리를 적용하고 클릭 시 요청된 화면 동작만 호출한다. */
     static JButton button(String name, Glyph icon, ButtonVariant variant, Runnable action) {
         JButton button = new JButton(name) {
             @Override protected void paintComponent(Graphics graphics) {
@@ -205,6 +209,7 @@ final class Theme {
         return button;
     }
 
+    /** 계정과 펫의 메뉴 항목에도 대시보드와 같은 버튼 색상 규칙을 적용한다. */
     static JMenuItem menuItem(String name, Glyph icon, ButtonVariant variant, Runnable action) {
         JMenuItem item = new JMenuItem(name, icon);
         item.putClientProperty(FlatClientProperties.STYLE, variant.menuStyle);
@@ -231,6 +236,7 @@ final class Theme {
         return box;
     }
 
+    /** 키보드로 기본 탐색을 했을 때만 별도 표시를 그려 테두리 두께를 그대로 둔다. */
     private static void keyboardFocusIndicator(AbstractButton button) {
         button.setRequestFocusEnabled(false);
         button.setFocusPainted(false);
@@ -288,6 +294,7 @@ final class Theme {
         return prose;
     }
 
+    /** 과목명이 길어도 선택 상자가 화면을 밀어내지 않게 하고, 전체 이름을 툴팁으로 제공한다. */
     static void coursePicker(JComboBox<?> picker, int minWidth, int maxWidth) {
         var renderer = new DefaultListCellRenderer();
         renderer.putClientProperty("html.disable", true);
@@ -337,6 +344,7 @@ final class Theme {
         return panel;
     }
 
+    /** 왼쪽 요소는 남는 공간을 사용하고, 오른쪽 요소는 필요한 크기로 끝에 배치한다. */
     static JPanel bar(Component leading, Component trailing) {
         JPanel panel = new JPanel(new GridBagLayout());
         panel.setOpaque(false);
@@ -369,6 +377,7 @@ final class Theme {
         return surface(new BorderLayout(), 1, true);
     }
 
+    /** 카드 안쪽을 둥근 모양으로 잘라 표와 스크롤 영역이 하단 모서리를 덮지 않게 한다. */
     private static JPanel surface(LayoutManager layout, int inset, boolean table) {
         JPanel panel = new JPanel(layout) {
             @Override protected boolean isPaintingOrigin() { return table; }
@@ -395,6 +404,7 @@ final class Theme {
         return panel;
     }
 
+    /** 관련 요약 수치를 같은 너비로 나누고 한 카드에서 읽을 수 있게 배치한다. */
     static JPanel metricStrip(JPanel... metrics) {
         JPanel strip = surface(new GridLayout(1, metrics.length), 1);
         for (int index = 0; index < metrics.length; index++) {
@@ -421,6 +431,7 @@ final class Theme {
         return label;
     }
 
+    /** 학사 상태에 해당하는 경우만 배지 색상을 돌려줘 표에서 일반 셀과 구분한다. */
     static Color statusColor(Object value) {
         if (value instanceof AcademicData.State state) {
             return switch (state) {

@@ -16,6 +16,7 @@ import java.util.Set;
 import static campuspet.AcademicData.*;
 import static campuspet.Theme.*;
 
+/** 게시물 상세의 본문과 과목 정보, 평가 통계 영역을 구성한다. */
 final class ItemDetails {
     static final int WIDTH = 880;
     private static final int FACTS_WIDTH = 232;
@@ -26,6 +27,7 @@ final class ItemDetails {
     record Fact(String label, String value) {}
     record Content(String body, List<Fact> facts) {}
 
+    /** 상세 재조회에서 본문과 표시 정보가 같으면 기존 컴포넌트를 유지할 수 있다. */
     static boolean sameContent(Item before, Item after) {
         return before.title().equals(after.title()) && before.displayState() == after.displayState()
                 && Objects.equals(before.due(), after.due())
@@ -37,6 +39,7 @@ final class ItemDetails {
                 && Objects.equals(before.statistics(), after.statistics());
     }
 
+    /** 항목 종류에 맞춰 시험 시각이나 제출 시각을 정리하고, 이미 읽은 본문과 함께 배치한다. */
     static JPanel create(Item item, String course, String emptyBody) {
         JPanel detail = section(new BorderLayout(0, 20), 0);
         JPanel heading = section(new BorderLayout(0, 10), 0);
@@ -90,12 +93,14 @@ final class ItemDetails {
             fields.add(cell);
         }
         String text = content.body().isBlank() ? emptyBody : content.body();
+        // 구조화된 표가 저장돼 있으면 표를 복원하고, 그 외에는 텍스트로 본문을 표시한다.
         boolean rich = item.formattedBody() != null;
         JEditorPane editor = rich ? tableReader(item.formattedBody()) : textReader(text, content.body().isBlank() ? MUTED : INK);
         detail.add(readingPane(editor, rich, item.statistics(), overview), BorderLayout.CENTER);
         return detail;
     }
 
+    /** 본문과 평가 통계는 함께 스크롤하고, 오른쪽 과목 정보는 읽는 동안 고정한다. */
     private static JPanel readingPane(JEditorPane editor, boolean rich, AssignmentStats stats, JPanel facts) {
         editor.setEditable(false);
         editor.setOpaque(false);
@@ -112,6 +117,7 @@ final class ItemDetails {
             @Override public Dimension getPreferredSize() {
                 int width = getParent() instanceof JViewport port && port.getWidth() > 0
                         ? port.getWidth() : columnWidth;
+                // 표가 요구하는 최소 폭보다 읽기 영역이 좁을 때 가로 스크롤을 허용한다.
                 int minimumWidth = rich ? Math.max(120, editor.getMinimumSize().width + 2 * INSET) : 120;
                 if (assessment != null) minimumWidth = Math.max(minimumWidth, assessment.getMinimumSize().width);
                 int bodyWidth = Math.max(minimumWidth, width);
@@ -137,6 +143,7 @@ final class ItemDetails {
         return content;
     }
 
+    /** 학교가 공개한 점수와 평가만 표시하며, 제공된 경우에만 분포 그래프를 추가한다. */
     private static JPanel statisticsPane(AssignmentStats stats, JTextArea feedback, ScoreDistributionChart chart) {
         JPanel panel = surface(new BorderLayout(0, GUTTER), INSET);
         JPanel overview = stack();
@@ -169,6 +176,7 @@ final class ItemDetails {
         return panel;
     }
 
+    /** 먼저 Swing이 계산한 표의 자연 폭을 보고, 작은 표에만 가독성을 위한 최소 폭을 적용한다. */
     private static JEditorPane tableReader(PostBody body) {
         var html = new HTMLEditorKit();
         var styles = new StyleSheet();
@@ -214,6 +222,7 @@ final class ItemDetails {
         return text;
     }
 
+    /** 이전 DB에 본문과 학교 필드가 섞여 저장된 글에서 표시할 값을 분리한다. */
     static Content portalContent(Item item) {
         String original = item.detail();
         if (!item.id().startsWith("eclass-") || (item.kind() != Kind.ASSIGNMENT && item.kind() != Kind.NOTICE)) {
@@ -241,9 +250,9 @@ final class ItemDetails {
                 value = lines[++row].strip();
             }
             if (value.isEmpty()) continue;
-            if (key.equals("마감일") && item.due() != null && item.due().equals(SchoolSync.lastDate(value))) continue;
+            if (key.equals("마감일") && item.due() != null && item.due().equals(SchoolBoards.lastDateTime(value))) continue;
             if (key.equals("지각제출") && value.startsWith("허용")) {
-                var lateDue = SchoolSync.lastDate(value);
+                var lateDue = SchoolBoards.lastDateTime(value);
                 if (lateDue != null) {
                     fields.add(new Fact("지각 제출 마감", formatDateTime(lateDue)));
                     continue;

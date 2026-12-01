@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 
+/** 학교 전자출결 사이트에서 과목별 합계와 주차·차시별 기록을 읽는다. */
 public final class ElectronicAttendance {
     public record Lesson(int week, int period, LocalDate date, String time, String state) {}
 
@@ -22,6 +23,7 @@ public final class ElectronicAttendance {
 
     private record Selection(Locator row, List<String> headers, List<String> values) {}
 
+    /** 학교 로그인 상태를 공유하는 별도 탭에서 전자출결 목록을 연다. */
     public static Page openList(Page portalPage) {
         Page page = portalPage.context().newPage();
         try {
@@ -38,6 +40,7 @@ public final class ElectronicAttendance {
         }
     }
 
+    /** 표의 필수 머리글을 확인하고, 과목 합계와 주차별 상세를 한 결과로 반환한다. */
     public static CourseRow read(Page page, String courseId) {
         if (page == null) return null;
         try {
@@ -67,6 +70,7 @@ public final class ElectronicAttendance {
         table(page, "강의일자").waitFor();
     }
 
+    /** 표 머리글로 열 위치를 찾아 열 순서가 달라져도 코드와 분반을 대조할 수 있게 한다. */
     private static Selection findCourse(Page page, String courseId) {
         Locator list = table(page, "교과목코드");
         Locator rows = list.locator(CLASSES);
@@ -85,10 +89,12 @@ public final class ElectronicAttendance {
         return null;
     }
 
+    /** 동명 과목과 다른 분반을 구분하기 위해 화면에 보이는 과목명 대신 과목 코드와 분반을 비교한다. */
     private static boolean matchesCourse(String courseId, String code, String section) {
         return !code.isBlank() && !section.isBlank() && courseId.endsWith(code.strip() + section.strip());
     }
 
+    /** 과목 상세를 열어 차시 기록을 모은다. 끝까지 확인하지 못한 목록은 갱신에 사용하지 않는다. */
     private static List<Lesson> lessons(Page page, Locator courseRow) {
         Locator detail = table(page, "강의일자");
         try {
@@ -123,6 +129,7 @@ public final class ElectronicAttendance {
         }
     }
 
+    /** 더 큰 페이지 크기가 제공되면 한 번에 읽는 행을 늘려 페이지 이동을 줄인다. */
     private static void expandPage(Page page, Locator rows) {
         Locator pagination = page.locator(PAGINATION).last();
         if (pagination.getByRole(AriaRole.LINK, new Locator.GetByRoleOptions().setName("2").setExact(true)).count() == 0) return;
@@ -140,6 +147,7 @@ public final class ElectronicAttendance {
         page.waitForCondition(() -> rows.count() > previousSize, new Page.WaitForConditionOptions().setTimeout(8_000));
     }
 
+    /** 학교의 주차-차시 표기를 분리하고 강의 날짜를 검증한다. */
     private static Lesson parseLesson(String session, String date, String time, String state) {
         var number = SESSION.matcher(session.strip());
         var day = DATE.matcher(date.strip());
