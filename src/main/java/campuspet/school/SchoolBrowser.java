@@ -15,6 +15,7 @@ public final class SchoolBrowser implements AutoCloseable {
     public static final String COURSE_HOME = ECLASS + "/ilos/main/main_form.acl";
     public static final String ATTENDANCE = "https://attend.tukorea.ac.kr/";
     private static final Pattern LOGIN = Pattern.compile("^https://ksc\\.tukorea\\.ac\\.kr/sso/login_stand\\.jsp(?:[?#].*)?$");
+    private static final String STUDENT_PASSWORD = "#internalPw:visible";
 
     private final Playwright playwright;
     private final Browser browser;
@@ -110,7 +111,7 @@ public final class SchoolBrowser implements AutoCloseable {
             }
             stage = "공식 로그인 양식을 여는 중";
             page.locator("#internalId:visible").fill(account, new Locator.FillOptions().setTimeout(15_000));
-            page.locator("input[type=password]:visible").fill(new String(password), new Locator.FillOptions().setTimeout(15_000));
+            page.locator(STUDENT_PASSWORD).fill(new String(password), new Locator.FillOptions().setTimeout(15_000));
             stage = "로그인 버튼을 누르는 중";
             page.locator("#internalLogin:visible").click(new Locator.ClickOptions().setTimeout(15_000).setNoWaitAfter(true));
             try {
@@ -195,7 +196,7 @@ public final class SchoolBrowser implements AutoCloseable {
 
     private static boolean loginRequired(Page page) {
         return LOGIN.matcher(page.url()).matches() && page.locator("#internalId:visible").first().isVisible()
-                && page.locator("input[type=password]:visible").first().isVisible();
+                && page.locator(STUDENT_PASSWORD).isVisible();
     }
 
     public static Response navigate(Page page, String url) {

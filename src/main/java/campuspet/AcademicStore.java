@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import static campuspet.AcademicData.*;
 
@@ -29,7 +30,7 @@ final class AcademicStore {
 
     /** 화면 갱신에 쓰는 학사 자료의 묶음이다. 지난 과목도 개인 일정의 이름 표시용으로 보관한다. */
     record Snapshot(List<Course> courses, Map<String, Course> archivedCourses, List<Item> items,
-                    Pet pet, Map<String, SchoolSync.OnlineAttendance> online,
+                    Set<String> onlineAttendanceCourseIds,
                     Map<String, AttendanceTotals> electronic, Map<String, List<Lesson>> weekly,
                     Map<String, AttendanceRules> attendanceRules) {
         String courseName(String id) {
@@ -52,7 +53,7 @@ final class AcademicStore {
                     list.sort(Comparator.comparing(Item::due, Comparator.nullsLast(Comparator.naturalOrder()))
                             .thenComparing(Item::title).thenComparing(Item::id));
                 }
-                return new Snapshot(courses, archivedCourses, List.copyOf(list), pet, online, electronic, weekly, attendanceRules);
+                return new Snapshot(courses, archivedCourses, List.copyOf(list), onlineAttendanceCourseIds, electronic, weekly, attendanceRules);
             }
             return this;
         }
@@ -83,31 +84,20 @@ final class AcademicStore {
                     )
                     """);
             // 이전 DB의 기록을 복사하거나 지우지 않고, 새 버전에서 사용하는 열을 추가한다.
-            try (var column = statement.executeQuery("SELECT 1 FROM pragma_table_info('course') WHERE name='active'")) {
-                if (!column.next()) {
-                    statement.executeUpdate("ALTER TABLE course ADD COLUMN active INTEGER NOT NULL DEFAULT 1");
-                }
+            if (!columnNames(connection, "course").contains("active")) {
+                statement.executeUpdate("ALTER TABLE course ADD COLUMN active INTEGER NOT NULL DEFAULT 1");
             }
-            var itemColumns = new java.util.HashSet<String>();
-            try (var columns = statement.executeQuery("SELECT name FROM pragma_table_info('item')")) {
-                while (columns.next()) itemColumns.add(columns.getString("name"));
+            var itemColumns = columnNames(connection, "item");
+            for (String column : List.of("statistics", "formatted_body", "posted_at", "exam_starts_at", "exam_score_release", "notice_exam")) {
+                if (!itemColumns.contains(column)) statement.executeUpdate("ALTER TABLE item ADD COLUMN " + column + " TEXT");
             }
-            if (!itemColumns.contains("statistics")) statement.executeUpdate("ALTER TABLE item ADD COLUMN statistics TEXT");
-            if (!itemColumns.contains("formatted_body")) statement.executeUpdate("ALTER TABLE item ADD COLUMN formatted_body TEXT");
-            if (!itemColumns.contains("posted_at")) statement.executeUpdate("ALTER TABLE item ADD COLUMN posted_at TEXT");
-            if (!itemColumns.contains("exam_starts_at")) statement.executeUpdate("ALTER TABLE item ADD COLUMN exam_starts_at TEXT");
-            if (!itemColumns.contains("exam_score_release")) statement.executeUpdate("ALTER TABLE item ADD COLUMN exam_score_release TEXT");
-            if (!itemColumns.contains("notice_exam")) statement.executeUpdate("ALTER TABLE item ADD COLUMN notice_exam TEXT");
             statement.executeUpdate("""
                     CREATE TABLE IF NOT EXISTS preferences (
                         id INTEGER PRIMARY KEY CHECK(id = 1), pet_image BLOB, pet_x INTEGER, pet_y INTEGER
                     )
                     """);
             statement.executeUpdate("INSERT OR IGNORE INTO preferences (id) VALUES (1)");
-            var preferencesColumns = new java.util.HashSet<String>();
-            try (var columns = statement.executeQuery("SELECT name FROM pragma_table_info('preferences')")) {
-                while (columns.next()) preferencesColumns.add(columns.getString("name"));
-            }
+            var preferencesColumns = columnNames(connection, "preferences");
             if (!preferencesColumns.contains("pet_size")) {
                 statement.executeUpdate("""
                         ALTER TABLE preferences ADD COLUMN pet_size INTEGER NOT NULL DEFAULT %d
@@ -150,6 +140,17 @@ final class AcademicStore {
         }
     }
 
+    private static Set<String> columnNames(Connection connection, String table) throws SQLException {
+        var names = new HashSet<String>();
+        try (var query = connection.prepareStatement("SELECT name FROM pragma_table_info(?)")) {
+            query.setString(1, table);
+            try (var rows = query.executeQuery()) {
+                while (rows.next()) names.add(rows.getString("name"));
+            }
+        }
+        return names;
+    }
+
     /** 모든 연결에서 외래 키를 확인하고, 다른 작업의 잠금이 풀릴 시간을 허용한다. */
     private Connection connect() throws SQLException {
         Connection connection = DriverManager.getConnection("jdbc:sqlite:" + file);
@@ -168,7 +169,7 @@ final class AcademicStore {
         List<Course> courses = new ArrayList<>();
         Map<String, Course> archived = new HashMap<>();
         List<Item> items = new ArrayList<>();
-        Map<String, SchoolSync.OnlineAttendance> online = new HashMap<>();
+        Set<String> onlineAttendanceCourseIds = new HashSet<>();
         Map<String, AttendanceTotals> electronic = new HashMap<>();
         Map<String, List<Lesson>> weekly = new HashMap<>();
         Map<String, AttendanceRules> attendanceRules = new HashMap<>();
@@ -196,11 +197,8 @@ final class AcademicStore {
                     if (!archived.containsKey(item.courseId()) || item.isPersonalSchedule()) items.add(item);
                 }
             }
-            try (var rows = statement.executeQuery("SELECT * FROM online_attendance WHERE course_id IN (SELECT id FROM course WHERE active=1)")) {
-                while (rows.next()) {
-                    String courseId = rows.getString("course_id");
-                    online.put(courseId, new SchoolSync.OnlineAttendance(courseId, rows.getString("counts"), rows.getString("source")));
-                }
+            try (var rows = statement.executeQuery("SELECT course_id FROM online_attendance WHERE course_id IN (SELECT id FROM course WHERE active=1)")) {
+                while (rows.next()) onlineAttendanceCourseIds.add(rows.getString("course_id"));
             }
             try (var rows = statement.executeQuery("SELECT * FROM electronic_attendance WHERE course_id IN (SELECT id FROM course WHERE active=1)")) {
                 while (rows.next()) {
@@ -225,17 +223,13 @@ final class AcademicStore {
                 }
             }
             weekly.replaceAll((course, rows) -> List.copyOf(rows));
-            return new Snapshot(List.copyOf(courses), Map.copyOf(archived), List.copyOf(items), readPet(connection),
-                    Map.copyOf(online), Map.copyOf(electronic), Map.copyOf(weekly), Map.copyOf(attendanceRules));
+            return new Snapshot(List.copyOf(courses), Map.copyOf(archived), List.copyOf(items),
+                    Set.copyOf(onlineAttendanceCourseIds), Map.copyOf(electronic), Map.copyOf(weekly), Map.copyOf(attendanceRules));
         }
     }
 
     Pet readPet() throws SQLException {
-        try (var connection = connect()) { return readPet(connection); }
-    }
-
-    private Pet readPet(Connection connection) throws SQLException {
-        try (var statement = connection.createStatement();
+        try (var connection = connect(); var statement = connection.createStatement();
              var row = statement.executeQuery("SELECT pet_image, pet_x, pet_y, pet_size, pet_visible FROM preferences WHERE id = 1")) {
             if (!row.next()) throw new SQLException("설정을 찾을 수 없습니다.");
             return new Pet(row.getBytes("pet_image"), integer(row, "pet_x"), integer(row, "pet_y"),
@@ -436,18 +430,7 @@ final class AcademicStore {
                         || item.kind() == Kind.ASSIGNMENT && item.detail().isBlank() && item.statistics() == null && item.formattedBody() == null;
                 saveItem(connection, item, summary, download.checkedNoticeExams() || !ExamNotice.candidate(item.title()));
             }
-            try (var query = connection.prepareStatement("""
-                    INSERT INTO online_attendance VALUES (?, ?, ?)
-                    ON CONFLICT(course_id) DO UPDATE SET counts=excluded.counts, source=excluded.source
-                    """)) {
-                for (var entry : download.onlineAttendance()) {
-                    query.setString(1, entry.courseId());
-                    query.setString(2, entry.counts());
-                    query.setString(3, entry.source());
-                    query.addBatch();
-                }
-                query.executeBatch();
-            }
+            saveAttendance(connection, download);
             try (var query = connection.prepareStatement("""
                     INSERT INTO school_sync (id, owner, status) VALUES (1, ?, '')
                     ON CONFLICT(id) DO NOTHING
@@ -455,40 +438,57 @@ final class AcademicStore {
                 query.setString(1, owner);
                 query.executeUpdate();
             }
-            try (var query = connection.prepareStatement("""
-                    INSERT INTO electronic_attendance VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(course_id) DO UPDATE SET present=excluded.present, late=excluded.late,
-                    early=excluded.early, absent=excluded.absent
-                    """)) {
-                for (var entry : download.electronicAttendance().entrySet()) {
-                    AttendanceTotals counts = entry.getValue();
-                    query.setString(1, entry.getKey());
-                    query.setInt(2, counts.present());
-                    query.setInt(3, counts.late());
-                    query.setInt(4, counts.early());
-                    query.setInt(5, counts.absent());
-                    query.addBatch();
-                }
-                query.executeBatch();
-            }
-            try (var remove = connection.prepareStatement("DELETE FROM electronic_lesson WHERE course_id = ?");
-                 var insert = connection.prepareStatement("INSERT OR REPLACE INTO electronic_lesson VALUES (?, ?, ?, ?, ?, ?)")) {
-                for (var week : download.weeklyAttendance().entrySet()) {
-                    remove.setString(1, week.getKey());
-                    remove.executeUpdate();
-                    for (Lesson lesson : week.getValue()) {
-                        insert.setString(1, week.getKey());
-                        insert.setInt(2, lesson.week());
-                        insert.setInt(3, lesson.period());
-                        insert.setString(4, lesson.date().toString());
-                        insert.setString(5, lesson.time());
-                        insert.setString(6, lesson.state());
-                        insert.addBatch();
-                    }
-                }
-                insert.executeBatch();
-            }
             connection.commit();
+        }
+    }
+
+    private static void saveAttendance(Connection connection, SchoolSync.Download download) throws SQLException {
+        if (download.onlineAttendance().isEmpty() && download.electronicAttendance().isEmpty()
+                && download.weeklyAttendance().isEmpty()) return;
+        try (var query = connection.prepareStatement("""
+                INSERT INTO online_attendance VALUES (?, ?, ?)
+                ON CONFLICT(course_id) DO UPDATE SET counts=excluded.counts, source=excluded.source
+                """)) {
+            for (var entry : download.onlineAttendance()) {
+                query.setString(1, entry.courseId());
+                query.setString(2, entry.counts());
+                query.setString(3, entry.source());
+                query.addBatch();
+            }
+            query.executeBatch();
+        }
+        try (var query = connection.prepareStatement("""
+                INSERT INTO electronic_attendance VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(course_id) DO UPDATE SET present=excluded.present, late=excluded.late,
+                early=excluded.early, absent=excluded.absent
+                """)) {
+            for (var entry : download.electronicAttendance().entrySet()) {
+                AttendanceTotals counts = entry.getValue();
+                query.setString(1, entry.getKey());
+                query.setInt(2, counts.present());
+                query.setInt(3, counts.late());
+                query.setInt(4, counts.early());
+                query.setInt(5, counts.absent());
+                query.addBatch();
+            }
+            query.executeBatch();
+        }
+        try (var remove = connection.prepareStatement("DELETE FROM electronic_lesson WHERE course_id = ?");
+             var insert = connection.prepareStatement("INSERT OR REPLACE INTO electronic_lesson VALUES (?, ?, ?, ?, ?, ?)")) {
+            for (var week : download.weeklyAttendance().entrySet()) {
+                remove.setString(1, week.getKey());
+                remove.executeUpdate();
+                for (Lesson lesson : week.getValue()) {
+                    insert.setString(1, week.getKey());
+                    insert.setInt(2, lesson.week());
+                    insert.setInt(3, lesson.period());
+                    insert.setString(4, lesson.date().toString());
+                    insert.setString(5, lesson.time());
+                    insert.setString(6, lesson.state());
+                    insert.addBatch();
+                }
+            }
+            insert.executeBatch();
         }
     }
 

@@ -70,7 +70,7 @@ final class LiveSchoolCheck {
             System.out.printf("주차별 전자출결 %d과목 · %d교시%n", result.weekly().size(),
                     result.weekly().values().stream().mapToInt(java.util.List::size).sum());
             System.out.printf("출결 배점 %d과목 · e-Class 출석 %d과목%n",
-                    result.courses().stream().filter(course -> course.points() != null).count(), result.online().size());
+                    result.courses().stream().filter(course -> course.points() != null).count(), result.onlineAttendanceCourseIds().size());
             System.out.printf("F 기준 계산 가능 %d과목%n", result.courses().stream().filter(course ->
                     result.electronic().containsKey(course.id()) && course.totalPeriods() != null).count());
             for (Kind kind : Kind.values()) {

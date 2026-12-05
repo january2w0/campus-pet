@@ -330,8 +330,7 @@ final class Dashboard extends JFrame {
             links.add(button("강의계획서", null, ButtonVariant.GHOST,
                     () -> app.openCoursePage(course.id(), SchoolSync.CoursePage.PLAN)));
         }
-        SchoolSync.OnlineAttendance online = data.online().get(course.id());
-        if (online != null) links.add(button("e-Class 출석", null, ButtonVariant.GHOST,
+        if (data.onlineAttendanceCourseIds().contains(course.id())) links.add(button("e-Class 출석", null, ButtonVariant.GHOST,
                 () -> app.openCoursePage(course.id(), SchoolSync.CoursePage.ONLINE_ATTENDANCE)));
         links.add(button("전자출결 원본",
                 () -> app.openCoursePage(course.id(), SchoolSync.CoursePage.ELECTRONIC_ATTENDANCE)));

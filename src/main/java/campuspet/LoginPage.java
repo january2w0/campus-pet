@@ -56,6 +56,8 @@ final class LoginPage extends JPanel {
         JPanel rememberRow = row(0, remember);
         // 기존 연결을 보관할 수 있는 Windows 환경에서만 선택지를 제공한다.
         boolean canRemember = SavedSchoolLogin.supported();
+        remember.setToolTipText("학번과 비밀번호를 이 Windows 계정에 암호화해 저장하고, 연결이 만료되면 다시 로그인합니다.");
+        remember.getAccessibleContext().setAccessibleDescription(remember.getToolTipText());
         rememberRow.setVisible(canRemember);
         rememberGap.setVisible(canRemember);
         for (Component element : new Component[]{title, Box.createVerticalStrut(6), hint, Box.createVerticalStrut(26),

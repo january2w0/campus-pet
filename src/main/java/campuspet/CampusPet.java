@@ -22,6 +22,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.BooleanSupplier;
 
 import static campuspet.AcademicData.*;
@@ -101,19 +102,18 @@ public final class CampusPet {
         });
     }
 
-    /** 학교가 저장된 연결을 받아들인 뒤, 해당 계정의 저장 기록으로 대시보드를 복원한다. */
+    /** 저장 세션을 확인하고, 필요하면 공식 포털에 다시 인증한 뒤 대시보드를 복원한다. */
     private void restoreSchoolSession() {
-        if (!savedLogin.hasSession()) return;
+        if (!savedLogin.hasSession() && !savedLogin.hasCredentials()) return;
         syncing = true;
         dashboard.setSchoolBusy(true);
         dashboard.schoolProgress("저장된 학교 연결을 확인하는 중…");
         run(school, () -> {
-            var saved = savedLogin.loadSession();
-            var account = preferences.forSchoolOwner(saved.owner());
-            schoolBrowser = new SchoolBrowser(saved.browserState());
+            var restored = reconnectSavedSchool(savedLogin, SchoolBrowser::new);
+            schoolBrowser = restored.browser();
             try {
-                schoolBrowser.openClassHome();
-                var connection = new SchoolConnection(saved.owner(), schoolBrowser.session(), schoolBrowser.accountName());
+                var account = preferences.forSchoolOwner(restored.owner());
+                var connection = new SchoolConnection(restored.owner(), schoolBrowser.session(), schoolBrowser.accountName());
                 var snapshot = account.read();
                 schoolStore = account;
                 return new SchoolWorkspace(connection, snapshot);
@@ -136,6 +136,40 @@ public final class CampusPet {
                 dashboard.schoolError("저장된 학교 연결을 복원하지 못했습니다. 학교 계정으로 로그인해 주세요.", false);
             }
         });
+    }
+
+    record RestoredSchool(String owner, SchoolBrowser browser) {}
+
+    /** 공식 로그인 화면을 확인한 경우에만 저장된 계정으로 재인증을 한 번 시도한다. */
+    static RestoredSchool reconnectSavedSchool(SavedSchoolLogin login, Function<String, SchoolBrowser> openBrowser) throws Exception {
+        if (login.hasSession()) {
+            var session = login.loadSession();
+            var browser = openBrowser.apply(session.browserState());
+            try {
+                browser.openClassHome();
+                return new RestoredSchool(session.owner(), browser);
+            } catch (RuntimeException failure) {
+                browser.close();
+                if (!(failure instanceof SchoolBrowser.SessionExpired) || !login.hasCredentials()) throw failure;
+            }
+        }
+        try (var credentials = login.loadCredentials()) {
+            String owner = schoolOwnerKey(credentials.account());
+            var browser = openBrowser.apply(null);
+            try {
+                browser.signIn(credentials.account(), credentials.secret());
+                browser.openClassHome();
+                return new RestoredSchool(owner, browser);
+            } catch (RuntimeException failure) {
+                browser.close();
+                throw failure;
+            }
+        }
+    }
+
+    private static String schoolOwnerKey(String account) throws java.security.NoSuchAlgorithmException {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(account.getBytes(StandardCharsets.UTF_8)));
     }
 
     /** 인증된 계정과 화면 데이터를 함께 전환한 다음 펫과 갱신 타이머를 시작한다. */
@@ -392,13 +426,8 @@ public final class CampusPet {
         return accepted.get() && schoolGeneration == generation;
     }
 
-    /** 계정 세대 번호를 올려 이전 결과를 무효화하고 화면과 저장 로그인 상태를 정리한다. */
     void logoutSchool() {
-        schoolGeneration++;
-        clearSchoolSession();
-        dashboard.showLogin();
-        dashboard.setSchoolBusy(syncing);
-        if (syncing) dashboard.schoolProgress("이전 갱신을 종료하는 중…");
+        showSchoolLogin();
         try {
             savedLogin.clear();
         } catch (IOException failure) {
@@ -406,13 +435,27 @@ public final class CampusPet {
         }
     }
 
-    /** 공식 로그인 화면을 확인한 경우에만 자동 로그아웃과 저장 연결 삭제를 수행한다. */
+    /** 세션이 만료되면 만료된 연결만 정리한다. 계정 정보 삭제는 명시적인 로그아웃에 따른다. */
     private boolean handleExpiredSession(Throwable failure) {
         if (!(failure instanceof SchoolBrowser.SessionExpired)) return false;
-        logoutSchool();
+        showSchoolLogin();
         if (!dashboard.isVisible()) openDashboard();
-        dashboard.schoolError(failure.getMessage(), false);
+        try {
+            savedLogin.clearSession();
+            dashboard.schoolError(failure.getMessage(), false);
+        } catch (IOException unavailable) {
+            dashboard.schoolError("만료된 학교 연결을 지우지 못했습니다.", false);
+        }
         return true;
+    }
+
+    /** 이전 계정의 조회 결과를 무효화하고 로그인 화면으로 돌아간다. */
+    private void showSchoolLogin() {
+        schoolGeneration++;
+        clearSchoolSession();
+        dashboard.showLogin();
+        dashboard.setSchoolBusy(syncing);
+        if (syncing) dashboard.schoolProgress("이전 갱신을 종료하는 중…");
     }
 
     /** 화면 상태와 캐시를 초기화한다. 브라우저는 소유한 학교 작업 스레드에서 닫는다. */
@@ -471,8 +514,7 @@ public final class CampusPet {
         dashboard.schoolProgress("학교 연결을 준비하는 중…");
         fetchAndSave(() -> {
             try {
-                String owner = signingIn ? HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                        .digest(signIn.account().getBytes(StandardCharsets.UTF_8))) : savedOwner;
+                String owner = signingIn ? schoolOwnerKey(signIn.account()) : savedOwner;
                 if (signingIn) {
                     signInToSchool(signIn, owner, generation, checkView);
                 } else if (schoolBrowser == null) {
@@ -505,19 +547,15 @@ public final class CampusPet {
         closeSchoolBrowser();
         schoolBrowser = new SchoolBrowser(null);
         AcademicStore.Snapshot snapshot;
+        boolean rememberFailed;
         try {
-            schoolBrowser.signIn(signIn.account(), signIn.secret());
+            // 포털에 전달한 배열은 인증이 끝날 때 지워진다. 저장에 사용할 원본은 밖의 finally에서 지운다.
+            schoolBrowser.signIn(signIn.account(), signIn.secret().clone());
             checkView.run();
             var account = preferences.forSchoolOwner(owner);
             snapshot = account.read();
             checkView.run();
-            if (!signIn.remember()) {
-                try {
-                    savedLogin.clear();
-                } catch (IOException failure) {
-                    throw new IllegalStateException("이 PC에 저장된 학교 연결을 지우지 못했습니다.", failure);
-                }
-            }
+            rememberFailed = !saveSchoolLoginPreference(signIn) && signIn.remember();
             schoolStore = account;
         } catch (Exception failure) {
             closeSchoolBrowser();
@@ -528,7 +566,24 @@ public final class CampusPet {
             if (schoolGeneration != generation || quitting) return;
             keepSchoolSession = signIn.remember();
             showSchoolWorkspace(connection, snapshot);
+            if (rememberFailed) dashboard.schoolError("자동 재로그인 정보를 저장하지 못했습니다. 연결이 만료되면 다시 로그인해 주세요.", false);
         });
+    }
+
+    private boolean saveSchoolLoginPreference(SignIn signIn) {
+        try {
+            // 다른 계정으로 로그인할 때 이전 계정의 세션과 자격 증명을 함께 정리한다.
+            savedLogin.clear();
+        } catch (IOException failure) {
+            throw new IllegalStateException("이 PC에 저장된 학교 연결을 지우지 못했습니다.", failure);
+        }
+        if (!signIn.remember()) return true;
+        try {
+            savedLogin.saveCredentials(signIn.account(), signIn.secret());
+            return true;
+        } catch (IOException | RuntimeException | UnsatisfiedLinkError unavailable) {
+            return false;
+        }
     }
 
     /** 현재 계정의 결과에 한해 조회 완료 시각과 화면 데이터를 갱신한다. */
